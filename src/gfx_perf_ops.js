@@ -228,7 +228,8 @@
     const rb=Math.round((((rot||0)%TAU)+TAU)%TAU/TAU*16)%16;              // 16 facings
     const pb=Math.round((((phase||0)%TAU)+TAU)%TAU/TAU*8)%8;              // 8 walk poses
     const ab=Math.round(Math.max(0,Math.min(1,anim||0))*4);              // aim pose
-    const key=typ+"|"+col+"|"+rb+"|"+pb+"|"+ab+"|"+sb+"|"+dpr;   // bob is applied as a shift, not cached
+    const soft=typeof UnitGL!=="undefined"&&!!UnitGL.soft&&!window.__gfx10off;   // v2.10: stands in for the WebGL troops on software renderers -> lighter outline like the WebGL look
+    const key=typ+"|"+col+"|"+rb+"|"+pb+"|"+ab+"|"+sb+"|"+dpr+(soft?"|s":"");   // bob is applied as a shift, not cached
     let e=cache.get(key);
     if(!e){
       // supersample small models so the dark outline doesn't swallow them
@@ -244,15 +245,15 @@
       try{ raw.call(this, tc, typ, ox, oy, S, rb/16*TAU, 0, col, 1, pb/8*TAU, ab/4); } finally{ Unit3D._spriteMode=false; }
       const sil=document.createElement("canvas"); sil.width=w; sil.height=h; const sc=sil.getContext("2d");
       sc.drawImage(tmp,0,0); sc.globalCompositeOperation="source-in"; sc.fillStyle="rgba(8,10,14,1)"; sc.fillRect(0,0,w,h);
-      const o=Math.max(1.2,D*0.75);
-      c.globalAlpha=0.32; c.drawImage(sil,o*1.4,o*2.2);                       // drop shadow
-      c.globalAlpha=0.9;
+      const o=soft?Math.max(0.7,D*0.4):Math.max(1.2,D*0.75);
+      c.globalAlpha=soft?0.22:0.32; c.drawImage(sil,o*1.4,o*2.2);                       // drop shadow
+      c.globalAlpha=soft?0.6:0.9;
       for(const [dx,dy] of [[o,0],[-o,0],[0,o],[0,-o],[o*0.7,o*0.7],[-o*0.7,o*0.7],[o*0.7,-o*0.7],[-o*0.7,-o*0.7]]) c.drawImage(sil,dx,dy);
       c.globalAlpha=1; c.drawImage(tmp,0,0);
       e={cv, ox:ox/D, oy:oy/D, w:w/D, h:h/D, sb};
-      if(cache.size>2500) cache.clear();
+      if(cache.size>3000){ let n=0; for(const k2 of cache.keys()){ cache.delete(k2); if(++n>=300) break; } }   // v2.10: drop the oldest tenth (LRU), not everything at once
       cache.set(key,e);
-    }
+    } else { cache.delete(key); cache.set(key,e); }
     const k=scl/e.sb;
     const a0=ctx.globalAlpha;
     if(alpha!=null&&alpha!==1) ctx.globalAlpha=a0*alpha;
@@ -1599,4 +1600,25 @@ const GFX25=(function(){
     }catch(e){ if(!drawMinimap._w){ drawMinimap._w=1; console.warn("minimap cache",e); } return _dm.apply(this,arguments); }
   };
   try{ (window.CROWNFALL||(window.CROWNFALL={})).gfxCull=()=>Object.assign({},X29); }catch(e){}
+})();
+/* ===== gfx v2.10 (graphics): one figure list per frame =====
+   collectUnitFigures (every unit, base and building -> screen figures) ran two or three times per frame
+   (WebGL troops layer, the 2D draw + click areas, the "any big figure" check). Late in a war that is
+   ~400 units and ~900 buildings each time. Now it is built once per drawn frame and reused; the click
+   areas it fills in are the same list, so they still match what is on screen. */
+(function(){
+  if(typeof draw!=="function") return;
+  let FR=0, memoFr=-1, memo=null, memoIn=null; const st={built:0,reused:0};
+  function ensure(){
+    if(typeof collectUnitFigures!=="function"||collectUnitFigures._m10) return;
+    const inner=collectUnitFigures;
+    const m=function(now){
+      if(memoFr===FR&&memo&&memoIn===inner&&!window.__gfx10off){ st.reused++; return memo; }
+      const r=inner.apply(this,arguments); memo=r; memoFr=FR; memoIn=inner; st.built++; return r; };
+    m._m10=true; collectUnitFigures=m;
+  }
+  const _d=draw;
+  draw=function(){ FR++; try{ ensure(); }catch(e){} return _d.apply(this,arguments); };
+  draw._ffLock=_d._ffLock;
+  try{ if(window.CROWNFALL){ window.CROWNFALL.draw=draw; window.CROWNFALL.gfxFigs=()=>Object.assign({},st); } }catch(e){}
 })();

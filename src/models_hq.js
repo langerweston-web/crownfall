@@ -1072,7 +1072,22 @@ function hqSkinCPU(x,y,z, bone, phase, anim){
 
 function installHQDraw(){
   if(typeof Unit3D==="undefined") return;
+  /* v2.10: the soft ground shadow was a new radial gradient per figure per frame (hundreds a frame late
+     in a war). Now each size (1/8 steps) is drawn once into a small picture and copied: same gradient. */
+  const _shC=new Map();
   Unit3D.drawShadow=function(ctx,x,y,s){
+    if(!window.__gfx10off) try{
+      const dpr=Math.min(2,(typeof view!=="undefined"&&view.dpr)||1);
+      const sq=Math.max(0.125,Math.round(s*8)/8), key=sq+"|"+dpr;
+      let e=_shC.get(key);
+      if(!e){ const rx=10*sq, W=Math.ceil(2*rx*dpr)+4, H=Math.ceil(2*rx*dpr)+4;
+        const cv=document.createElement("canvas"); cv.width=W; cv.height=H; const c=cv.getContext("2d");
+        c.setTransform(dpr,0,0,dpr,W/2,H/2);
+        const g=c.createRadialGradient(0,0,0,0,0,10*sq); g.addColorStop(0,"rgba(0,0,0,0.38)"); g.addColorStop(1,"rgba(0,0,0,0)");
+        c.fillStyle=g; c.beginPath(); c.ellipse(0,0,8.5*sq,2.8*sq,0,0,Math.PI*2); c.fill();
+        e={cv,w:W/dpr,h:H/dpr}; if(_shC.size>400) _shC.clear(); _shC.set(key,e); }
+      const k=s/sq; ctx.drawImage(e.cv, x-e.w/2*k, y+3-e.h/2*k, e.w*k, e.h*k); return;
+    }catch(err){}
     ctx.save();
     const g=ctx.createRadialGradient(x, y+3, 0, x, y+3, 10*s);
     g.addColorStop(0,"rgba(0,0,0,0.38)");
@@ -1415,7 +1430,7 @@ function installHQCollectors(){
           const yb=f.typ&&String(f.typ).indexOf("bld_")==0?4:2;
           this.drawShadow(ctx, f.x, f.y+yb, s*(String(f.typ||"").indexOf("bld_")==0?1.35:1));
           if(!useGL || f.ghost || (f.scl||9)<HQ_TINY || hqUnderLabel(f)){
-            const spr=useGL&&!f.ghost; if(spr) this._forceSprite=true;
+            const spr=useGL&&(!f.ghost||!window.__gfx10off); if(spr) this._forceSprite=true;   // v2.10: ghosts (buildings going up) use the sprite cache too, not a full CPU re-pose every frame
             try{ this.drawMesh(ctx, f.typ||"rifle", f.x, f.y, f.scl||9, f.rot||0, f.bob||0, f.col, f.ghost?0.55:1, f.phase, f.anim); } finally{ if(spr) this._forceSprite=false; }
           }
         }
@@ -1504,6 +1519,22 @@ function installHQCollectors(){
   }
 }
 
+/* v2.10 (graphics): on a software WebGL renderer (SwiftShader, llvmpipe, "Microsoft Basic Render"),
+   the WebGL troops layer is drawn by the CPU over the whole screen every frame; late in a war that halved
+   the frame rate (30 vs 60 fps). There the troops come from the 2D sprite cache instead (the same path as
+   with WebGL off). Real GPUs keep the WebGL layer. localStorage "crownfall-unitgl" = "force" | "off". */
+function hqSoftGL(G){
+  try{
+    if(!G||!G.ok) return;
+    let pref=""; try{ pref=localStorage.getItem("crownfall-unitgl")||""; }catch(e){}
+    if(pref==="force") return;
+    const soft=/swiftshader|llvmpipe|softpipe|software|basic render|mesa offscreen/i.test(G.info||"");
+    if(!soft&&pref!=="off") return;
+    G.ok=false; G.soft=true; G.fail=(soft?"software renderer":"turned off")+": troops drawn from the 2D sprite cache";
+    try{ if(G.gl){ G.gl.clearColor(0,0,0,0); G.gl.clear(G.gl.COLOR_BUFFER_BIT); } }catch(e){}
+    if(G.canv) G.canv.style.display="none";
+  }catch(e){}
+}
 function installModelsHQ(){
   // Always rebuild meshes (even if UnitMesh.init already ran)
   const _init=typeof UnitMesh!=="undefined"?UnitMesh.init.bind(UnitMesh):null;
@@ -1520,11 +1551,13 @@ function installModelsHQ(){
     const _glInit=UnitGL.init.bind(UnitGL);
     UnitGL.init=function(){
       _glInit();
+      hqSoftGL(this);
       if(this.ok){
         if(!hqCompileGL()){ this.fail=(this.fail||"")+" HQ shader failed: "+(this.shaderLog||""); this.ok=this.ok && !!this.prog; }
         else hqUploadMeshes();
       }
     };
+    hqSoftGL(UnitGL);
     if(UnitGL.ok){
       if(hqCompileGL()) hqUploadMeshes();
     }
