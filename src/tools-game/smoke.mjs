@@ -22,6 +22,6 @@ try{
     C.buyUnit(me,"rifle",cap.id,false); await W(3000);
     C.declareWar(me.id,i0.foe); await W(500);
     for(let t=0;t<6&&C.provinces[i0.foeProv].owner!==me.id;t++){ const u=C.tutorialMapInfo().myUnits; const od=u.length?C.attackOdds(u,i0.foeProv):null; if(!od||od.chance<60)C.buyUnit(me,"rifle",cap.id,false); else C.tutOrder(u,i0.foeProv); await W(3500); }
-    return {selPanelTurn1:sel, won:C.provinces[i0.foeProv].owner===me.id, done:C.tutorialMapInfo().done, log:C.actionLog(), errs:window.__errs.slice(0,5)}; })()`);
+    await new Promise(r=>setTimeout(r,800)); const st=document.getElementById('tmapStay'); if(st)st.click(); const nl=C.nations.find(n=>n.name==='Netherlands'); const warAfter=!!C.declareWar(me.id,nl.id); return {warAfter, selPanelTurn1:sel, won:C.provinces[i0.foeProv].owner===me.id, done:C.tutorialMapInfo().done, log:C.actionLog(), errs:window.__errs.slice(0,5)}; })()`);
   console.log(JSON.stringify(r.value||r));
 }catch(e){console.error(e);}finally{ch.kill();process.exit(0);}

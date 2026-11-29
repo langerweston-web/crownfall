@@ -70,6 +70,7 @@
   function useSteps(list){ TUT_STEPS.length=0; list.forEach(s=>TUT_STEPS.push(s)); }
   /* only Luxembourg may fight, and it stays weak */
   const _dw=declareWar; declareWar=function(a,b){
+    if(state._tmap&&!document.body.classList.contains("tmapOn")){ state._tmap=false; state.tutorial=false; }
     if(state._tmap){
       const P=state.player;
       if(a===P&&b!==FOE){ if(typeof feedback==="function")feedback("In the tutorial map, only Luxembourg is your target.","bad",false); return false; }
@@ -86,7 +87,7 @@
     m.style.display="flex"; m.style.zIndex=60;
     m.innerHTML=`<div class="card"><h1>Tutorial complete</h1><p style="text-align:center">You took Luxembourg. You're ready for the real world.</p><div class="row"><button class="btn gold" id="tmapReal">Start a real game</button><button class="btn" id="tmapStay">Keep playing</button></div></div>`;
     document.getElementById("tmapReal").onclick=()=>{ m.style.display="none"; exit(); $("title").style.display="flex"; if($("tCont"))$("tCont").disabled=!hasSave(); };
-    document.getElementById("tmapStay").onclick=()=>{ m.style.display="none"; };
+    document.getElementById("tmapStay").onclick=()=>{ m.style.display="none"; exit(); if(typeof feedback==="function")feedback("Tutorial over. You can now declare war on any country.","good",false); };
   }
   function exit(){ document.body.classList.remove("tmapOn"); state._tmap=false; state.tutorial=false; useSteps(NORMAL); }
   function startTutorialMap(){
