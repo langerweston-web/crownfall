@@ -55,18 +55,53 @@
   const NORMAL=TUT_STEPS.slice();
   { const st=document.createElement("style"); st.textContent="body.tmapOn #camHint,body.tmapOn #moveHint,body.tmapOn #actBar{display:none!important}"; document.head.appendChild(st); }
   const byName=nm=>{const n=nations.find(x=>x.name===nm);return n?n.id:-1;};
-  const provOf=nm=>{const p=provinces.find(x=>x.name===nm);return p?p.id:-1;};
-  let ME=-1, FOE=-1, FOEP=-1, doneShown=false;
+  const ownedBy=(nid)=>provinces.filter(p=>p&&(p.owner===nid||p.nid===nid));
+  let ME=-1, FOE=-1, FOEP=-1, STAGE=-1, doneShown=false;
   const on=()=>!!state._tmap&&state.phase==="play";
   const hasBase=()=>(state.bases||[]).some(b=>b.owner===state.player&&b.kind==="mil")||!!state._tutBase;
-  const STEPS=[
-    {t:"Tutorial map", d:"You are <b>Belgium</b>. Your goal: take <b>Luxembourg</b>, your small neighbour to the south-east. No other country will bother you here.", next:true},
-    {t:"Build a military base", d:"Open the <b>Shop</b> tab on the right and drag a <b>Military Base</b> card onto Belgium. That's your action for this turn.", goal:"Place a Military Base", ok:hasBase},
-    {t:"Train troops", d:"Click your base and buy <b>Riflemen</b> to build up your army.", goal:"Buy a unit", ok:()=>!!state._tutBought},
-    {t:"Declare war", d:"Click <b>Luxembourg</b> on the map, open the <b>Diplo</b> tab and press <b>Declare war</b>.", goal:"Be at war with Luxembourg", ok:()=>FOE>=0&&atWar(state.player,FOE)},
-    {t:"Attack", d:"Click your troops, then <b>right-click Luxembourg</b>. Hovering over it shows your chance to win. One winning attack takes it.", goal:"Capture Luxembourg", ok:()=>FOEP>=0&&provinces[FOEP].owner===state.player},
-    {t:"You did it!", d:"That's the whole game: build, recruit, declare war, attack. Press <b>Done</b>, then start a real game from the menu.", next:true, last:true}
-  ];
+  const stageName=()=>(STAGE>=0&&provinces[STAGE]&&provinces[STAGE].name)||"East Belgium";
+  const hasUnitsInStage=()=>STAGE>=0&&(typeof unitsOf==="function"?unitsOf(state.player):[]).some(u=>u&&u.pid===STAGE&&u.str>0);
+  function resolveIds(){
+    ME=byName("Belgium"); FOE=byName("Luxembourg"); FOEP=-1; STAGE=-1;
+    if(FOE>=0){
+      const owned=ownedBy(FOE);
+      const named=owned.find(p=>p.name==="Luxembourg")||owned.find(p=>p.capital)||owned[0];
+      if(named) FOEP=named.id;
+    }
+    if(FOEP<0){ const p=provinces.find(x=>x.name==="Luxembourg"); if(p) FOEP=p.id; }
+    if(FOEP>=0&&ME>=0){
+      const foe=provinces[FOEP];
+      const adj=((foe&&foe.neighbors)||[]).map(j=>provinces[j]).filter(p=>p&&(p.owner===ME||p.nid===ME));
+      if(adj.length){
+        const east=adj.find(p=>/east/i.test(p.name||""));
+        STAGE=(east||adj[0]).id;
+      } else {
+        const p=ownedBy(ME).find(x=>x.name==="East Belgium"||x.name==="East Central Belgium"||/east.*belgium/i.test(x.name||""));
+        if(p) STAGE=p.id;
+      }
+    }
+  }
+  function needsMoveStep(){
+    if(ME<0||FOEP<0)return false;
+    return ownedBy(ME).some(p=>!((p.neighbors||[]).includes(FOEP)));
+  }
+  function mapSteps(){
+    const list=[
+      {t:"Tutorial map", d:"You are <b>Belgium</b>. Your goal: take <b>Luxembourg</b>, your small neighbour to the south-east. No other country will bother you here.", next:true},
+      {t:"Build a military base", d:"Open the <b>Shop</b> tab on the right and drag a <b>Military Base</b> card onto Belgium. That's your action for this turn.", goal:"Place a Military Base", ok:hasBase},
+      {t:"Train troops", d:"Click your base and buy <b>Riflemen</b> to build up your army.", goal:"Buy a unit", ok:()=>!!state._tutBought},
+      {t:"Declare war", d:"Click <b>Luxembourg</b> on the map, open the <b>Diplo</b> tab and press <b>Declare war</b>.", goal:"Be at war with Luxembourg", ok:()=>FOE>=0&&atWar(state.player,FOE)}
+    ];
+    if(needsMoveStep()){
+      const nm=stageName();
+      list.push({t:"Move your army", d:"Move your army to <b>"+nm+"</b>: select your troops and right-click <b>"+nm+"</b>.", goal:"Move troops to "+nm, ok:hasUnitsInStage});
+    }
+    list.push(
+      {t:"Attack", d:"Click your troops, then <b>right-click Luxembourg</b>. Hovering over it shows your chance to win. One winning attack takes it.", goal:"Capture Luxembourg", ok:()=>FOEP>=0&&provinces[FOEP].owner===state.player},
+      {t:"You did it!", d:"That's the whole game: build, recruit, declare war, attack. Press <b>Done</b>, then start a real game from the menu.", next:true, last:true}
+    );
+    return list;
+  }
   function useSteps(list){ TUT_STEPS.length=0; list.forEach(s=>TUT_STEPS.push(s)); }
   /* only Luxembourg may fight, and it stays weak */
   const _dw=declareWar; declareWar=function(a,b){
@@ -92,13 +127,16 @@
   function exit(){ document.body.classList.remove("tmapOn"); state._tmap=false; state.tutorial=false; useSteps(NORMAL); }
   function startTutorialMap(){
     try{ensureAudio();SFX.click();}catch(e){}
-    ME=byName("Belgium"); FOE=byName("Luxembourg"); FOEP=provOf("Luxembourg");
+    resolveIds();
     if(ME<0||FOE<0||FOEP<0){ if(typeof feedback==="function")feedback("Tutorial map couldn't load.","bad",false); return; }
     state.diff="easy"; state.scenario="modern";
     try{localStorage.setItem(TIPKEY,"done");}catch(e){} state.tipsOn=false;
     exit(); newCampaign();
     state._tmap=true; state.tutorial=true; doneShown=false;
+    resolveIds();
+    if(ME<0||FOE<0||FOEP<0){ if(typeof feedback==="function")feedback("Tutorial map couldn't load.","bad",false); return; }
     startAs(ME);
+    resolveIds();
     const me=nations[ME], foe=nations[FOE];
     me.money=(me.money||0)+3000; foe.money=0;
     state.units=(state.units||[]).filter(u=>u.owner!==ME); me.army=0; state.selectedUnits=[];
@@ -107,7 +145,7 @@
     [300,1200,2500].forEach(ms=>setTimeout(()=>{ if(state._tmap&&!state._tutBought){ state.selectedUnits=[]; try{renderSelPanel();}catch(e){} } },ms));
     try{localStorage.removeItem(TIPKEY);}catch(e){}
     state.tipsOn=true; state._tutBought=state._tutBuilt=state._tutEnded=state._tutBase=false;
-    useSteps(STEPS); state.tutStep=0; renderTutorial();
+    useSteps(mapSteps()); state.tutStep=0; renderTutorial();
     try{ zoomToNation(ME); }catch(e){}
     log("sys","Tutorial map: you are Belgium. Take Luxembourg to win.");
     refreshHUD(); renderPanel(true);
@@ -121,6 +159,64 @@
     b.onclick=startTutorialMap; n.parentNode.insertBefore(b,n.nextSibling);
   }
   addTitleBtn(); setTimeout(addTitleBtn,600);
-  try{ if(window.CROWNFALL){ CROWNFALL.startTutorialMap=startTutorialMap; CROWNFALL.tutOrder=(ids,pid)=>orderMove(ids,pid,true); CROWNFALL.tutorialMapInfo=()=>({on:!!state._tmap,me:ME,foe:FOE,foeProv:FOEP,step:state.tutStep,steps:TUT_STEPS.length,done:doneShown,myUnits:unitsOf(state.player).map(u=>u.id),foeUnits:unitsOf(FOE).length}); } }catch(e){}
+  try{ if(window.CROWNFALL){ CROWNFALL.startTutorialMap=startTutorialMap; CROWNFALL.tutOrder=(ids,pid)=>orderMove(ids,pid,true); CROWNFALL.tutorialMapInfo=()=>({on:!!state._tmap,me:ME,foe:FOE,foeProv:FOEP,stagePid:STAGE,stageName:STAGE>=0&&provinces[STAGE]?provinces[STAGE].name:null,needMove:needsMoveStep(),step:state.tutStep,steps:TUT_STEPS.length,done:doneShown,myUnits:unitsOf(state.player).map(u=>u.id),foeUnits:unitsOf(FOE).length}); } }catch(e){}
 })();
 
+/* ===== v2.6: refuse saves from a different map (game) ===== */
+(function(){
+  const MSG="This save is from the older 276-province map and can't be loaded in v2.6. Start a new campaign.";
+  function incompat(s){
+    if(!s) return false;
+    if(s.mapProv==null) return true;
+    const n=s.provinces?s.provinces.length:null;
+    return s.mapProv!==provinces.length || (n!=null && n!==provinces.length);
+  }
+  function showMapNotice(){
+    if(typeof feedback==="function") feedback(MSG,"war",true);
+    let el=document.getElementById("tMapWarn");
+    if(!el){
+      el=document.createElement("p");
+      el.id="tMapWarn";
+      el.setAttribute("role","alert");
+      el.style.cssText="margin-top:10px;padding:8px 10px;border-radius:8px;background:rgba(226,90,74,.15);border:1px solid var(--red);color:var(--text);font-size:13px;line-height:1.45;text-align:center";
+      const btn=$("tCont"), row=btn&&btn.parentNode, card=row&&row.parentNode;
+      if(row&&card) card.insertBefore(el, row.nextSibling);
+      else if($("title")){ const c=$("title").querySelector(".card"); if(c)c.appendChild(el); else $("title").appendChild(el); }
+    }
+    el.textContent=MSG;
+    el.style.display="block";
+    try{ if($("title")) $("title").style.display="flex"; }catch(e){}
+  }
+  function hideMapNotice(){
+    const el=document.getElementById("tMapWarn");
+    if(el) el.style.display="none";
+  }
+  const _snap=snapshot;
+  snapshot=function(){
+    const s=_snap.apply(this,arguments);
+    if(s) s.mapProv=provinces.length;
+    return s;
+  };
+  try{ if(window.CROWNFALL) CROWNFALL.save=snapshot; }catch(e){}
+  const _apply=applySnap;
+  applySnap=function(s){
+    if(incompat(s)){ const err=new Error("map mismatch"); err._mapMismatch=true; throw err; }
+    hideMapNotice();
+    return _apply.apply(this,arguments);
+  };
+  const _load=loadSave;
+  loadSave=function(){
+    let s=null;
+    try{ s=JSON.parse(localStorage.getItem(SAVEKEY)); }catch(e){}
+    if(s && incompat(s)){
+      showMapNotice();
+      return false;
+    }
+    return _load.apply(this,arguments);
+  };
+  const _nc=newCampaign;
+  newCampaign=function(){
+    hideMapNotice();
+    return _nc.apply(this,arguments);
+  };
+})();
