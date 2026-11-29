@@ -111,7 +111,13 @@
     const h=Math.max(1,homeCount(n.id));
     return memo.v[n.id]=clamp(pool/Math.sqrt(Math.max(1,h/4)),300,6000);
   }
-  function defenseOf(dp){
+  // Reservists: an attack on a home region with no army calls up reservists in proportion to the attack (22% of
+  // the attacking men), from a national pool (40% of GDP + 15% of the army) that is used up by losses and refills 12%
+  // a round. So walking into an empty home region is never a free grab, but a country that keeps losing runs out.
+  const CALL=0.22;
+  function reservePool(n){ return n?clamp(gdpOf(n)*0.4+Math.max(0,n.army||0)*0.15,2000,40000):0; }
+  function reserveLeft(n){ return n?Math.max(0,reservePool(n)-(n._resUsed||0)):0; }
+  function defenseOf(dp,us){
     const defN=nations[dp.owner];
     const defs=unitsAt(dp.id).filter(u=>u.owner===dp.owner||allied(u.owner,dp.owner));
     const tech=(defN&&defN.tech)||1;
@@ -119,23 +125,32 @@
     const home=dp.nid===undefined||dp.nid===dp.owner;
     const troops=defs.some(u=>u.str>0);
     let levy=0;
-    if(home&&!tut()){ levy=levyMen(defN)*Math.max(0.6,tech)*DIG; if(troops)levy*=0.25; } // with an army there the levy is a top-up, not the main defense
+    let callup=0;
+    if(home&&!tut()){ levy=levyMen(defN)*Math.max(0.6,tech)*DIG; if(troops)levy*=0.25; // with an army there the levy is a top-up, not the main defense
+      else if(us&&us.length){ const am=us.reduce((s,u)=>s+(u.type!=="air"?u.str:0),0); callup=Math.min(am*CALL,reserveLeft(defN));
+        const cl=callup*Math.max(0.6,tech)*DIG; if(cl>levy)levy=cl; else callup=0; } }
     else if(!home) militia*=0.5; // locals barely fight for an occupier
     if(troops)militia*=0.35; // militia matters most when a province is empty
-    return {defs,militia:militia+levy,levy,home};
+    return {defs,militia:militia+levy,levy,home,callup};
   }
   // forts and terrain still help, but half as much as in real-time battles
   // a nation's own capital is its best-defended region (walls, depots, the government's last reserves)
   const CAPMUL=1.2;
   function softMod(dp){ const m=defModOf(dp,false)||1; const cap=(!tut()&&dp.capital&&(dp.nid===undefined||dp.nid===dp.owner))?CAPMUL:1; return (1+(m-1)*0.5)*cap; }
   // attack and defense before luck, exactly as fight() uses them
+  // a home region that was just liberated (retaken from an occupier) holds x1.15 for the next 3 half-turns
+  const RETAKE=1.25;
+  const fresh=dp=>!tut()&&dp._capAt!==undefined&&dp._prevOwner!==undefined&&(dp.nid===undefined||dp.nid===dp.owner)&&stamp()-dp._capAt<=3;
+  // recapture cooldown: the side that just lost a region can not hit it back for one full round (its next turn and the one after are covered: 3 half-turns)
+  const cooling=(attId,dp)=>!tut()&&dp._capAt!==undefined&&dp._prevOwner===attId&&stamp()-dp._capAt<=3;
+  const coolTurns=dp=>Math.floor(Math.max(0,3-(stamp()-dp._capAt))/2)+1;
   function powers(us,dp){
-    const {defs,militia,levy}=defenseOf(dp);
+    const {defs,militia,levy,callup}=defenseOf(dp,us);
     const dT=defs.length?dominantType(defs):"rifle", aT=dominantType(us);
     let a=0,d=militia; for(const u of us)a+=unitPower(u,dT,true); for(const u of defs)d+=unitPower(u,aT,false)*digMul(u);
-    const mod=softMod(dp); d*=mod;
+    const mod=softMod(dp)*(fresh(dp)?RETAKE:1); d*=mod;
     if(typeof combinedArmsMul==="function"){ try{ const cm=combinedArmsMul(us,defs); a*=cm.atk; d*=cm.def; }catch(e){} }
-    return {a,d,defs,militia,levy,mod};
+    return {a,d,defs,militia,levy,mod,callup};
   }
   function estimate(us,dp){ const w=powers(us,dp); return w.a/(w.d+1); }
   // Garrisons. Whenever troops leave a front-line region (to attack OR to move), part of them stays behind, so
@@ -182,6 +197,22 @@
       const g=spawnUnit(nid,p.id,keep,big.type,{manual:big.manual,supplied:big.supplied!==false});
       if(g){ g._arr=stamp(); g._gar=1; }
     }
+    // captured rear regions: a small garrison from a neighbouring stack; a front-line stack only gives if it is big, and each stack gives once
+    const gave=new Set();
+    for(const p of provinces){
+      if(p.owner!==nid||p.nid===undefined||p.nid===nid)continue;
+      if(unitsAt(p.id,nid).some(u=>u.type!=="air"))continue;
+      let src=null,sz=0,sk=-1;
+      for(const j of moveAdj(p,nid)){ const q=provinces[j]; if(!q||q.owner!==nid||gave.has(j))continue;
+        const t=unitsAt(j,nid).filter(u=>u.type!=="air"); const s2=t.reduce((s,u)=>s+u.str,0);
+        if(s2<(isFront(nid,q,-1)?8000:2500))continue; if(s2>sz){sz=s2;src=t;sk=j;} }
+      if(!src)continue;
+      const keep=Math.min(sz*0.1,Math.max(600,sz*0.06)); gave.add(sk);
+      for(const u of src) u.str-=keep*u.str/sz;
+      const big=src.reduce((a,b)=>b.str>a.str?b:a);
+      const g=spawnUnit(nid,p.id,keep,big.type,{manual:big.manual,supplied:big.supplied!==false});
+      if(g){ g._arr=stamp(); g._gar=1; }
+    }
     if(typeof recountArmy==="function"&&nations[nid])recountArmy(nations[nid]);
   }
   // After a capture, beaten troops must actually leave. The real-time retreat walks them out, but turn mode freezes
@@ -206,6 +237,7 @@
     for(const u of us){ const l=u.str*0.32*(1-share); u.str=Math.max(0,u.str-l); aL+=l; }
     for(const u of defs){ const l=u.str*0.38*share; u.str=Math.max(0,u.str-l); dL+=l; }
     const win=atk>def;
+    let resL=0; if(pw.callup>0&&defN){ resL=pw.callup*(0.38*share+(win?0.25:0)); defN._resUsed=(defN._resUsed||0)+resL; dL+=resL; }
     let captured=false;
     if(!win&&dp._aw) delete dp._aw[String(attId)]; // a capital's "one more win" is lost when the next attack fails
     if(win){
@@ -216,7 +248,7 @@
         state._actCap=true;
         try{ retreatDefenders(dp,defN,att); applyCap(dp,att,defN,false); } finally{ state._actCap=false; }
         captured=dp.owner===attId;
-        if(captured){ dp._capAt=stamp(); evacuate(dp,attId); const st=stamp(); for(const u of defs) if(u.str>0)u._cap=st; } // beaten troops regroup too
+        if(captured){ dp._capAt=stamp(); dp._prevOwner=defN.id; evacuate(dp,attId); const st=stamp(); for(const u of defs) if(u.str>0)u._cap=st; } // beaten troops regroup too
         if(captured){ const mv=us.filter(u=>u.str>0); leaveGarrison(attId,mv,pid); moveUnitsTo(mv,pid); const st=stamp(); for(const u of mv)u._cap=st; }
       } else {
         for(const u of defs)u.str*=0.8;
@@ -224,8 +256,8 @@
     }
     if(typeof spawnBattleFX==="function"){ try{ spawnBattleFX(dp,share>0.6); }catch(e){} }
     for(const n of [att,defN]) if(n&&typeof recountArmy==="function")recountArmy(n);
-    const res={win,won:win,captured,atkLoss:Math.round(aL),defLoss:Math.round(dL),defender:defN.id,defenderName:defN.name,odds:Math.round(winChance(pw.a/pw.d)*100)};
-    const txt=att.name+" attacked "+dp.name+" ("+defN.name+"): "+(captured?"captured it":win?"broke through, one more win takes it":"pushed back")+". Losses "+fm(aL)+" vs "+fm(dL)+".";
+    const res={win,won:win,captured,atkLoss:Math.round(aL),defLoss:Math.round(dL),reservistLoss:Math.round(resL),defender:defN.id,defenderName:defN.name,odds:Math.round(winChance(pw.a/pw.d)*100)};
+    const txt=att.name+" attacked "+dp.name+" ("+defN.name+"): "+(captured?"captured it":win?"broke through, one more win takes it":"pushed back")+". Losses "+fm(aL)+" vs "+fm(dL)+(resL>0?" (incl. "+fm(resL)+" reservists)":"")+".";
     res.text=captured?"captured it":win?"won, 1 more to take it":"lost";
     log("war",txt);
     if(attId===state.player||defN.id===state.player) notify(txt,"war",defN.id===state.player&&captured?"important":"info");
@@ -246,16 +278,18 @@
     const us=all.filter(u=>!resting(u));
     if(!us.length) return {chance:0,resting:true,att:0,def:0,attack:0,defense:0,atkMen:Math.round(all.reduce((s,u)=>s+u.str,0)),defMen:0,militia:0,fortMul:1,needsTwoWins:false,
       label:"regrouping",text:"These troops just took a region and are regrouping: they can attack again next turn."};
-    const {a,d,defs,militia,mod}=powers(us,dp);
+    if(cooling(P,dp)) return {chance:0,cooldown:true,resting:true,att:0,def:0,attack:0,defense:0,atkMen:Math.round(us.reduce((s,u)=>s+u.str,0)),defMen:0,militia:0,fortMul:1,needsTwoWins:false,
+      label:"just lost",text:dp.name+" just changed hands: you can try to retake it in "+coolTurns(dp)+(coolTurns(dp)>1?" turns.":" turn.")};
+    const {a,d,defs,militia,mod,levy,callup}=powers(us,dp);
     // exact win chance for fight()'s luck roll (no sampling noise); shows 100 only when it really is >=99.5%
     let chance;
     if(tut()){ let w=0; const N=400; for(let i=0;i<N;i++){ if(a*(0.8+Math.random()*0.4)>d*(0.8+Math.random()*0.4))w++; } chance=Math.round(w/N*100); } // tutorial: same preview as before
     else chance=Math.round(winChance(a/d)*100);
     const atkMen=us.reduce((s,u)=>s+u.str,0), defMen=defs.reduce((s,u)=>s+u.str,0);
     const last=nProvs(dp.owner).length<=1&&!state.tutorial;
-    return {chance,att:Math.round(a),def:Math.round(d),attack:Math.round(a),defense:Math.round(d),atkMen:Math.round(atkMen),defMen:Math.round(defMen),militia:Math.round(militia),fortMul:+mod.toFixed(2),needsTwoWins:last,
+    return {chance,att:Math.round(a),def:Math.round(d),attack:Math.round(a),defense:Math.round(d),atkMen:Math.round(atkMen),defMen:Math.round(defMen),militia:Math.round(militia),levy:Math.round(levy||0),reservists:Math.round(callup||0),fortMul:+mod.toFixed(2),needsTwoWins:last,
       label:chance>=70?"likely win":chance>=40?"even fight":chance>=15?"risky":"likely loss",
-      text:"Attack "+fm(a)+" vs defense "+fm(d)+" ("+fm(defMen)+" troops + militia"+(mod>1.05?", fort x"+mod.toFixed(1):"")+"): "+chance+"% to win"+(last?", capital needs 2 wins":"")};
+      text:"Attack "+fm(a)+" vs defense "+fm(d)+" ("+fm(defMen)+" troops + militia"+(callup>0?" + "+fm(callup)+" reservists":levy>0?" + reserves":"")+(mod>1.05?", fort x"+mod.toFixed(1):"")+"): "+chance+"% to win"+(last?", capital needs 2 wins":"")};
   }
   // ---- player's one action ----
   function playerTurn(){ const a=act(); return on()&&a.phase==="player"&&!a.done; }
@@ -272,6 +306,7 @@
     if(!adj.length){ feedback("One province per turn: right-click a province next to your army.","war",true); return false; }
     const from=adj[0].pid;
     if(dp.owner!==P&&_aw(P,dp.owner)){
+      if(cooling(P,dp)){ feedback(dp.name+" just changed hands: you can try to retake it in "+coolTurns(dp)+(coolTurns(dp)>1?" turns.":" turn."),"war",true); return false; }
       const ready=adj.filter(u=>!resting(u));
       if(!ready.length){ feedback("Those troops just took a region and are regrouping: they can attack again next turn. You can still move them, or attack with another army.","war",true); return false; }
       const res=fight(P,ready,dest);
@@ -384,7 +419,7 @@
     const pArmy=unitsOf(P).reduce((s,u)=>s+(u.type!=="air"?u.str:0),0)||1;
     const pLast=nProvs(P).length<=1;
     for(const j in byTarget){
-      const t=byTarget[j], q=provinces[j], pr=winChance(estimate(t.us,q));
+      const t=byTarget[j], q=provinces[j]; if(cooling(n.id,q))continue; const pr=winChance(estimate(t.us,q));
       // the player's capital or last region: only with a clear edge, so a country is not wiped out on a coin flip
       if(pr<((!tut()&&(pLast||(q.capital&&q.nid===P)))?Math.max(need,0.72):need))continue;
       // a region the player has only just taken: retake it only with a clear edge, or the border flips back and forth
@@ -460,11 +495,9 @@
     n._waited=(n._waited||0)+1;
     // cut off from you by sea with no way to fight back: after a few turns it asks for peace
     const reach=myP.some(p=>moveAdj(p,n.id).some(j=>provinces[j]&&provinces[j].owner===P));
-    if(!reach&&n._waited>=3&&typeof makePeace==="function"){
-      makePeace(P,n.id);
-      notify(n.name+" has no way to reach you and made peace. You keep what you took.","peace","important");
+    if(!reach&&n._waited>=3&&offerPeace(n,n.name+" has no way to reach you and asks to end the war.")){
       n._waited=0;
-      return {kind:"peace",from:-1,to:-1,result:{text:"made peace"}};
+      return {kind:"peaceOffer",from:-1,to:-1,result:{text:"offered peace"}};
     }
     return {kind:"hold",from:-1,to:-1};
   }
@@ -492,6 +525,8 @@
     next();
   }
   function endRound(){
+    try{ for(const n of nations) if(n&&n._resUsed>0) n._resUsed=Math.max(0,n._resUsed-reservePool(n)*0.12); }catch(e){}
+    try{ peaceCheck(); }catch(e){}
     try{ const P=state.player, me=nations[P]; if(me){ fillGaps(P); for(const id of me.wars) if(nations[id]&&nations[id].alive)fillGaps(id); } }catch(e){ console.warn("garrison",e); }
     state._rnd=(state._rnd||0)+1;
     const a=act();
@@ -572,9 +607,82 @@
     try{ const g=nextGoal(); if(!g||g.kind==="war")return; state._nextGoal=g; state._goalShown=true;
       notify(g.text,"peace","important"); hook("CF_onNextGoal",g); }catch(e){ console.warn("nextGoal",e); }
   }
+  // ---- peace with the player is an OFFER (Accept / Refuse), never automatic. AI-vs-AI peace stays automatic.
+  // Uses the game's own state.peaceOffer (so the Diplo tab's Accept/Refuse works too) plus a small #peaceAlert box.
+  // Refuse keeps the war going and that country won't ask again for PEACE_WAIT rounds.
+  const PEACE_WAIT=4;
+  let pa=null;
+  function peaceBox(){
+    if(pa&&document.body.contains(pa))return pa;
+    const st=document.createElement("style");
+    st.textContent=`#peaceAlert{position:absolute;left:50%;top:38%;transform:translate(-50%,-50%);z-index:31;display:none;min-width:300px;max-width:min(440px,90vw);
+ background:rgba(8,24,14,.97);border:2px solid #4caf6e;border-radius:12px;padding:16px 20px;text-align:center;color:#e8f5e9;
+ box-shadow:0 12px 40px rgba(0,0,0,.6);font:14px/1.45 system-ui}
+#peaceAlert h3{margin:0 0 6px;font-size:19px;color:#8be0a4;letter-spacing:.5px}
+#peaceAlert .pa-row{display:flex;gap:10px;justify-content:center;margin-top:12px}
+#peaceAlert button{border:0;border-radius:8px;padding:8px 18px;font-weight:700;cursor:pointer;color:#fff;background:#3a8f57}
+#peaceAlert button.pa-no{background:#e2504a}`;
+    document.head.appendChild(st);
+    pa=document.createElement("div"); pa.id="peaceAlert";
+    (document.getElementById("mapwrap")||document.body).appendChild(pa); return pa;
+  }
+  function hidePeace(){ if(pa)pa.style.display="none"; }
+  const esc=t=>String(t).replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+  function offerPeace(n,why){
+    const P=state.player; if(!n||!n.alive||human(n.id)||!_aw(P,n.id))return false;
+    if((n._peaceAskAt||-99)>(state._rnd||0))return false;
+    if(state.peaceOffer&&state.peaceOffer.from===n.id&&state.peaceOffer.to===P&&pa&&pa.style.display==="block")return false; // already asking
+    state.peaceOffer={from:n.id,to:P}; state._poSeen={from:n.id};
+    log("peace",n.name+" offers you peace.");
+    const el=peaceBox();
+    el.innerHTML=`<h3>🕊 ${esc(n.name)} offers peace</h3><div>${esc(why)}</div>`+
+      `<div class="small" style="opacity:.8;margin-top:6px">Accept: the war ends and you keep what you hold. Refuse: the war goes on.</div>`+
+      `<div class="pa-row"><button id="paYes">Accept</button><button id="paNo" class="pa-no">Refuse</button></div>`;
+    el.style.display="block";
+    document.getElementById("paYes").onclick=()=>acceptPeace(n.id);
+    document.getElementById("paNo").onclick=()=>refusePeace(n.id);
+    hook("CF_onPeaceOffer",{from:n.id,fromName:n.name,text:why});
+    try{ if(state.tab==="diplo")renderPanel(); }catch(e){}
+    return true;
+  }
+  function acceptPeace(id){
+    hidePeace(); state._poSeen=null; const P=state.player;
+    if(_aw(P,id)){ makePeace(id,P); notify("Peace with "+nm(id)+". You keep what you hold.","peace","important"); }
+    state.peaceOffer=null; try{ renderPanel(); }catch(e){}
+  }
+  function refusePeace(id){
+    hidePeace(); state._poSeen=null; const n=nations[id]; if(n)n._peaceAskAt=(state._rnd||0)+PEACE_WAIT;
+    if(state.peaceOffer&&state.peaceOffer.from===id)state.peaceOffer=null;
+    log("war","You refused peace with "+nm(id)+". The war goes on."); feedback("You refused peace with "+nm(id)+". The war goes on.","war",false);
+    try{ renderPanel(); }catch(e){}
+  }
+  // refused from the Diplo tab (#refP clears state.peaceOffer without peace): start the same wait
+  function peaceCheck(){
+    const s=state._poSeen; if(!s)return;
+    const P=state.player;
+    if(!_aw(P,s.from)){ state._poSeen=null; hidePeace(); return; }
+    if(!state.peaceOffer||state.peaceOffer.from!==s.from){ const n=nations[s.from]; if(n)n._peaceAskAt=(state._rnd||0)+PEACE_WAIT; state._poSeen=null; hidePeace(); }
+  }
+  // the base AI (tickAI) already only offers peace to the player; route its offer through the box and the wait
+  if(typeof tickAI==="function"){
+    const _ta=tickAI;
+    tickAI=function(n){
+      const P=state.player, before=state.peaceOffer;
+      let ph=null;
+      if(n&&(n._peaceAskAt||-99)>(state._rnd||0)&&!state.peaceOffer){ ph={from:n.id,to:-2}; state.peaceOffer=ph; } // asked recently: base skips its offer
+      let r; try{ r=_ta.apply(this,arguments); }
+      finally{ try{
+        if(ph&&state.peaceOffer===ph)state.peaceOffer=null;
+        const po=state.peaceOffer;
+        if(n&&po&&po!==before&&po!==ph&&po.to===P&&po.from===n.id){ state.peaceOffer=before||null; offerPeace(n,n.name+"'s war effort is failing and it asks to end the war."); }
+      }catch(e){ console.warn("peace offer",e); } }
+      return r;
+    };
+  }
   if(typeof makePeace==="function"){
     const _mp=makePeace;
     makePeace=function(a,b){
+      if(a===state.player||b===state.player){ state._poSeen=null; hidePeace(); }
       const P=state.player, was=nations[P]&&nations[P].wars?nations[P].wars.length:0;
       const r=_mp.apply(this,arguments);
       if((a===P||b===P)&&was&&nations[P]&&!nations[P].wars.length) setTimeout(goalNotice,50);
