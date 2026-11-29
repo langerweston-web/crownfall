@@ -183,7 +183,9 @@
   // from a stack next to it (troops move, none are created)
   function fillGaps(nid){
     if(tut())return;
-    for(const p of provinces){
+    const mineP=provinces.filter(p=>p&&p.owner===nid&&p.nid!==undefined&&p.nid!==nid); // only captured land is filled
+    if(!mineP.length)return;
+    for(const p of mineP){
       if(p.owner!==nid||p.nid===undefined||p.nid===nid)continue;
       if(unitsAt(p.id,nid).some(u=>u.type!=="air"))continue;
       if(!isFront(nid,p,-1))continue;
@@ -199,7 +201,7 @@
     }
     // captured rear regions: a small garrison from a neighbouring stack; a front-line stack only gives if it is big, and each stack gives once
     const gave=new Set();
-    for(const p of provinces){
+    for(const p of mineP){
       if(p.owner!==nid||p.nid===undefined||p.nid===nid)continue;
       if(unitsAt(p.id,nid).some(u=>u.type!=="air"))continue;
       let src=null,sz=0,sk=-1;
@@ -237,6 +239,8 @@
     for(const u of us){ const l=u.str*0.32*(1-share); u.str=Math.max(0,u.str-l); aL+=l; }
     for(const u of defs){ const l=u.str*0.38*share; u.str=Math.max(0,u.str-l); dL+=l; }
     const win=atk>def;
+    if(attId===state.player&&defN) defN._pwLoss=(defN._pwLoss||0)+dL;
+    else if(defN&&defN.id===state.player&&att) att._pwLoss=(att._pwLoss||0)+aL;
     let resL=0; if(pw.callup>0&&defN){ resL=pw.callup*(0.38*share+(win?0.25:0)); defN._resUsed=(defN._resUsed||0)+resL; dL+=resL; }
     let captured=false;
     if(!win&&dp._aw) delete dp._aw[String(attId)]; // a capital's "one more win" is lost when the next attack fails
@@ -495,7 +499,7 @@
     n._waited=(n._waited||0)+1;
     // cut off from you by sea with no way to fight back: after a few turns it asks for peace
     const reach=myP.some(p=>moveAdj(p,n.id).some(j=>provinces[j]&&provinces[j].owner===P));
-    if(!reach&&n._waited>=3&&offerPeace(n,n.name+" has no way to reach you and asks to end the war.")){
+    if(!reach&&n._waited>=3&&offerPeace(n,n.name+" has no way to reach you and asks to end the war.",true)){
       n._waited=0;
       return {kind:"peaceOffer",from:-1,to:-1,result:{text:"offered peace"}};
     }
@@ -520,13 +524,15 @@
       if(r.kind==="move") log("war",n.name+" moved troops to "+(provinces[r.to]?provinces[r.to].name:"?")+".");
       if(r.kind==="hold") log("war",n.name+" held its lines.");
       emit(Object.assign({nation:id},r));
-      setTimeout(next,r.kind==="hold"?150:600);
+      // attacks and moves stay watchable (600 ms), recruits 300 ms; a "hold" has nothing to show, so go straight on: every timer hop
+      // also waits for the current render frame, which is ~50 ms late in a long game
+      if(r.kind==="hold") next(); else setTimeout(next,(r.kind==="recruit"||r.kind==="build")?300:600);
     };
     next();
   }
   function endRound(){
     try{ for(const n of nations) if(n&&n._resUsed>0) n._resUsed=Math.max(0,n._resUsed-reservePool(n)*0.12); }catch(e){}
-    try{ peaceCheck(); }catch(e){}
+    try{ peaceCheck(); for(const id of actors()) warRec(nations[id]); }catch(e){}
     try{ const P=state.player, me=nations[P]; if(me){ fillGaps(P); for(const id of me.wars) if(nations[id]&&nations[id].alive)fillGaps(id); } }catch(e){ console.warn("garrison",e); }
     state._rnd=(state._rnd||0)+1;
     const a=act();
@@ -628,8 +634,32 @@
   }
   function hidePeace(){ if(pa)pa.style.display="none"; }
   const esc=t=>String(t).replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
-  function offerPeace(n,why){
+  // An AI only asks for peace once the war has lasted PEACE_MIN_ROUNDS rounds and (for "failing" offers) it has really lost
+  // something: a home region, 25% of its biggest army in this war lost in battles with you, or its army down 25% from that peak.
+  const PEACE_MIN_ROUNDS=4;
+  const homeOwned=id=>{ let c=0; for(const p of provinces) if(p.owner===id&&(p.nid===undefined||p.nid===id))c++; return c; };
+  const menOf=id=>unitsOf(id).reduce((s,u)=>s+(u.type!=="air"&&u.str>0?u.str:0),0);
+  function warRec(n,fresh){
+    const P=state.player; if(!n)return null;
+    if(!_aw(P,n.id)){ n._pw=null; return null; }
+    if(fresh||!n._pw||n._pw.vs!==P){ const m=menOf(n.id); n._pw={vs:P,r:state._rnd||0,prov:homeOwned(n.id),peak:m}; n._pwLoss=0; }
+    else { const m=menOf(n.id); if(m>n._pw.peak)n._pw.peak=m; }
+    return n._pw;
+  }
+  function peaceAllowed(n,needLoss){
+    const w=warRec(n); if(!w)return false;
+    if((state._rnd||0)-w.r<PEACE_MIN_ROUNDS)return false;
+    if(!needLoss)return true;
+    return homeOwned(n.id)<w.prov || (n._pwLoss||0)>=0.25*Math.max(1,w.peak) || menOf(n.id)<=0.75*w.peak;
+  }
+  if(typeof declareWar==="function"){
+    const _dw2=declareWar;
+    declareWar=function(a,b){ const r=_dw2.apply(this,arguments); try{ const P=state.player;
+      if(a===P&&nations[b])warRec(nations[b],true); else if(b===P&&nations[a])warRec(nations[a],true); }catch(e){} return r; };
+  }
+  function offerPeace(n,why,needLoss){
     const P=state.player; if(!n||!n.alive||human(n.id)||!_aw(P,n.id))return false;
+    if(!peaceAllowed(n,needLoss))return false;
     if((n._peaceAskAt||-99)>(state._rnd||0))return false;
     if(state.peaceOffer&&state.peaceOffer.from===n.id&&state.peaceOffer.to===P&&pa&&pa.style.display==="block")return false; // already asking
     state.peaceOffer={from:n.id,to:P}; state._poSeen={from:n.id};
@@ -669,12 +699,13 @@
     tickAI=function(n){
       const P=state.player, before=state.peaceOffer;
       let ph=null;
-      if(n&&(n._peaceAskAt||-99)>(state._rnd||0)&&!state.peaceOffer){ ph={from:n.id,to:-2}; state.peaceOffer=ph; } // asked recently: base skips its offer
+      // asked recently, war too young, or nothing lost yet: base tickAI must not even make (or announce) its offer
+      if(n&&_aw(P,n.id)&&((n._peaceAskAt||-99)>(state._rnd||0)||!peaceAllowed(n,true))){ ph={from:n.id,to:-2}; state.peaceOffer=ph; }
       let r; try{ r=_ta.apply(this,arguments); }
       finally{ try{
-        if(ph&&state.peaceOffer===ph)state.peaceOffer=null;
+        if(ph&&state.peaceOffer===ph)state.peaceOffer=before||null;
         const po=state.peaceOffer;
-        if(n&&po&&po!==before&&po!==ph&&po.to===P&&po.from===n.id){ state.peaceOffer=before||null; offerPeace(n,n.name+"'s war effort is failing and it asks to end the war."); }
+        if(n&&po&&po!==before&&po!==ph&&po.to===P&&po.from===n.id){ state.peaceOffer=before||null; offerPeace(n,n.name+"'s war effort is failing and it asks to end the war.",true); }
       }catch(e){ console.warn("peace offer",e); } }
       return r;
     };
