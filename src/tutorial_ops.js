@@ -64,7 +64,7 @@
     {t:"Build a military base", d:"Open the <b>Shop</b> tab on the right and drag a <b>Military Base</b> card onto Belgium. That's your action for this turn.", goal:"Place a Military Base", ok:hasBase},
     {t:"Train troops", d:"Click your base and buy <b>Riflemen</b> to build up your army.", goal:"Buy a unit", ok:()=>!!state._tutBought},
     {t:"Declare war", d:"Click <b>Luxembourg</b> on the map, open the <b>Diplo</b> tab and press <b>Declare war</b>.", goal:"Be at war with Luxembourg", ok:()=>FOE>=0&&atWar(state.player,FOE)},
-    {t:"Attack", d:"Click your troops, then <b>right-click Luxembourg</b>. Hovering over it shows your chance to win. A capital takes <b>2 wins</b>, so attack again on your next turn.", goal:"Capture Luxembourg", ok:()=>FOEP>=0&&provinces[FOEP].owner===state.player},
+    {t:"Attack", d:"Click your troops, then <b>right-click Luxembourg</b>. Hovering over it shows your chance to win. One winning attack takes it.", goal:"Capture Luxembourg", ok:()=>FOEP>=0&&provinces[FOEP].owner===state.player},
     {t:"You did it!", d:"That's the whole game: build, recruit, declare war, attack. Press <b>Done</b>, then start a real game from the menu.", next:true, last:true}
   ];
   function useSteps(list){ TUT_STEPS.length=0; list.forEach(s=>TUT_STEPS.push(s)); }
