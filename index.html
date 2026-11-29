@@ -13149,7 +13149,7 @@ function collectBaseFigures(now){
   const showAll=typeof combatShowUnits==="function"?combatShowUnits():true;
   const colOf=nat=>(typeof displayColor==="function"?displayColor(nat):nat&&nat.color)||"#888";
   const t=(now||performance.now())/1000;
-  state._baseHits=state._baseHits||[];
+  state._baseHits=[];   // v2.8: rebuilt every frame (it used to grow by one box per visible base per frame, forever)
   for(const b of state.bases){
     if(typeof ensureBaseMods==="function") ensureBaseMods(b);
     const p=provinces[b.pid]; if(!p)continue;
@@ -14681,7 +14681,7 @@ try{ if(window.CROWNFALL){ window.CROWNFALL.getPlaced=()=>({bases:(state.bases||
 
 /* ===== gfx v2.7 (graphics): FPS readout + automatic lighter map on slow PCs =====
    A small counter under the top-right buttons: frames per second (last 1 s) and the worst frame of
-   the last 5 s. F toggles it (when F isn't building a fort, i.e. no province selected); on by default.
+   the last 5 s. The ` key (left of 1) toggles it (v2.8; it was F, which also builds forts); on by default.
    If the game runs under 30 fps for 5 s in a row on High, the map's expensive layers are dropped
    (the same set Low drops: hillshade/texture/bevels/waves, DPR 1) and a note says so; click the note
    to undo. The Performance setting itself (compat_ops) is not changed. */
@@ -14703,9 +14703,8 @@ function gfxLite(){ try{ return (typeof perfIsLite==="function"&&perfIsLite())||
   const relite=()=>{ try{ if(typeof GFX25!=="undefined"&&GFX25.relite) GFX25.relite(); }catch(e){} };
   note.addEventListener("click",()=>{ CFX.autoLite=false; CFX.autoOff=true; note.style.display="none"; relite(); });
   window.addEventListener("keydown",e=>{
-    if(e.key!=="f"&&e.key!=="F") return; if(e.ctrlKey||e.metaKey||e.altKey) return;
+    if(e.code!=="Backquote"&&e.key!=="`") return; if(e.ctrlKey||e.metaKey||e.altKey||e.repeat) return;   // v2.8: the ` key (F builds forts)
     const t=e.target; if(t&&(t.tagName==="INPUT"||t.tagName==="TEXTAREA"||t.isContentEditable)) return;
-    try{ if(state.phase==="play"&&state.player>=0&&state.selectedProv>=0) return; }catch(e2){}   // F = build fort there (game)
     CFX.show=!CFX.show; try{ localStorage.setItem("crownfall-fps",CFX.show?"1":"0"); }catch(e3){}
     el.style.display=CFX.show?"block":"none"; });
   const T=[]; let last=0, lastUi=0, lowSince=0, born=performance.now();
@@ -14731,6 +14730,32 @@ function gfxLite(){ try{ return (typeof perfIsLite==="function"&&perfIsLite())||
   }
   requestAnimationFrame(tick);
   try{ (window.CROWNFALL||(window.CROWNFALL={})).fps=()=>({fps:CFX.fps,worst:CFX.worst,autoLite:CFX.autoLite,show:CFX.show}); }catch(e){}
+})();
+
+/* ===== gfx v2.8 (graphics): hover card names the old province of a region =====
+   On logic's region map every region carries parName (the province it was split from). When it is set
+   and differs from both the region's and the country's name, the card gets a small grey line under the
+   title, e.g. "Texas" under "North Texas". No-op on the 276-province map (no parName). The card is
+   re-rendered every 400 ms by the live refresh, so the line is re-added whenever the card changes. */
+(function(){
+  if(typeof showTooltip!=="function"||typeof tipEl==="undefined"||!tipEl) return;
+  let has=null;
+  const parOf=pid=>{ try{ const p=provinces[pid]; if(!p) return ""; if(p.parName) return String(p.parName);
+      const r=(typeof RAW!=="undefined"&&RAW.provinces)?RAW.provinces[pid]:null; return r&&r.parName?String(r.parName):""; }catch(e){ return ""; } };
+  const esc=t=>t.replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+  function addPar(pid){
+    try{ if(has===null) has=!!(typeof RAW!=="undefined"&&RAW.provinces&&RAW.provinces.some(q=>q&&q.parName));
+      if(!has||pid==null||pid<0||tipEl.style.display==="none"||tipEl.querySelector(".cfPar")) return;
+      const par=parOf(pid); if(!par) return;
+      const p=provinces[pid], n=p&&nations[p.owner]; if(!p||par===p.name||(n&&par===n.name)) return;
+      const b=tipEl.querySelector("b"); if(!b) return;
+      const d=document.createElement("div"); d.className="cfPar"; d.style.cssText="color:#9aa3b2;font-size:11px;font-weight:500;margin:1px 0 0";
+      d.innerHTML=esc(par); b.insertAdjacentElement("afterend",d);
+    }catch(e){} }
+  let cur=-1;
+  const _show=showTooltip;
+  showTooltip=function(sx,sy,pid){ cur=pid; const r=_show.apply(this,arguments); addPar(pid); return r; };
+  try{ new MutationObserver(()=>{ if(has===false) return; const pid=state.hover>=0?state.hover:cur; addPar(pid); }).observe(tipEl,{childList:true}); }catch(e){}
 })();
 
 /* ===== v1.6 balance (logic): longer peace, starter garrison, fair AI ramp (alerts live in alert_ops.js) ===== */
@@ -15634,6 +15659,58 @@ const GFX21=(function(){
   try{ (window.CROWNFALL||(window.CROWNFALL={})).gfx=X; }catch(e){}
   return X;
 })();
+/* ===== gfx v2.8 (graphics): real country outlines + faint inner lines =====
+   state.nationPaths is every province's ring added together, so stroking it drew a dark line around
+   every province (with regions, every country looked cracked). Here each ring edge is matched with the
+   province on its other side once (shared edges have identical points); per ownership we keep
+   - out: country -> Path2D of edges facing another country or the sea (the real outline)
+   - inner: one Path2D of edges between two provinces of the same country (drawn thin and faint)
+   - innerBy: the same per country (your own dotted lines), poly: outline polylines (globe border). */
+var GFX28=(function(){
+  const X={key:"",out:new Map(),inner:null,innerBy:new Map(),poly:new Map(),ms:0,edges:0,matched:0};
+  let topo=null, topoN=-1;
+  function buildTopo(){
+    const m=new Map(), T=[]; let edges=0, matched=0;
+    for(let pi=0;pi<provinces.length;pi++){ const p=provinces[pi]; const rs=[];
+      for(const ring of (p.rings||[]).concat(p.holes||[])){ const n=ring.length; const oth=new Int32Array(n).fill(-1);
+        for(let i=0;i<n;i++){ const a=ring[i], b=ring[(i+1)%n]; if(a.x===b.x&&a.y===b.y){ oth[i]=-2; continue; } edges++;
+          const k=(a.x<b.x||(a.x===b.x&&a.y<b.y))?a.x+","+a.y+","+b.x+","+b.y:b.x+","+b.y+","+a.x+","+a.y;
+          const e=m.get(k);
+          if(e===undefined) m.set(k,[pi,rs.length,i]);
+          else if(e[0]!==pi&&e.length===3){ oth[i]=e[0]; T[e[0]][e[1]].oth[e[2]]=pi; e.push(1); matched+=2; } }
+        rs.push({ring,oth}); }
+      T.push(rs); }
+    X.edges=edges; X.matched=matched; return T; }
+  X.get=function(){
+    if(typeof provinces==="undefined"||!provinces.length) return X;
+    if(!topo||topoN!==provinces.length){ topo=buildTopo(); topoN=provinces.length; X.key=""; }
+    let h=provinces.length; for(let i=0;i<provinces.length;i++) h=(h*31+(provinces[i].owner+2))|0;
+    const key=h+"|"+provinces.length; if(key===X.key) return X;
+    const t0=performance.now(); const out=new Map(), innerBy=new Map(), poly=new Map(); const inner=new Path2D();
+    for(let pi=0;pi<provinces.length;pi++){ const o=provinces[pi].owner;
+      let P=out.get(o); if(!P){ P=new Path2D(); out.set(o,P); }
+      let PL=poly.get(o); if(!PL){ PL=[]; poly.set(o,PL); }
+      let IB=innerBy.get(o); if(!IB){ IB=new Path2D(); innerBy.set(o,IB); }
+      for(const {ring,oth} of topo[pi]){ const n=ring.length; if(n<2) continue;
+        const isOut=i=>{ const q=oth[i]; return q!==-2&&(q<0||provinces[q].owner!==o); };
+        // start the walk just after an inner edge, so an outline stretch isn't split at index 0
+        let s=0; for(let i=0;i<n;i++) if(!isOut(i)){ s=(i+1)%n; break; }
+        let pen=false, cur=null;
+        for(let j=0;j<n;j++){ const i=(s+j)%n, a=ring[i], b=ring[(i+1)%n];
+          if(isOut(i)){ if(!pen){ P.moveTo(a.x,a.y); cur=[a.x,a.y]; PL.push(cur); pen=true; } P.lineTo(b.x,b.y); cur.push(b.x,b.y); }
+          else { pen=false; const q=oth[i]; if(q>pi){ inner.moveTo(a.x,a.y); inner.lineTo(b.x,b.y); IB.moveTo(a.x,a.y); IB.lineTo(b.x,b.y); } } } } }
+    X.out=out; X.inner=inner; X.innerBy=innerBy; X.poly=poly; X.key=key; X.ms=+(performance.now()-t0).toFixed(1); X.builds=(X.builds||0)+1;
+    return X; };
+  X.outline=oid=>{ const g=X.get(); return g.out.get(oid)||(state.nationPaths&&state.nationPaths.get(oid)); };
+  // project one country's outline onto the globe (globeProject from game.js); back-facing points lift the pen
+  X.globePath=function(oid){ const PL=X.get().poly.get(oid); if(!PL||typeof globeProject!=="function") return null;
+    const path=new Path2D(); let any=false;
+    for(const pl of PL){ let pen=false; for(let i=0;i<pl.length;i+=2){ const g=globeProject(pl[i],pl[i+1]); if(!g.vis){ pen=false; continue; }
+      if(!pen){ path.moveTo(g.x,g.y); pen=true; } else { path.lineTo(g.x,g.y); any=true; } } }
+    return any?path:null; };
+  try{ (window.CROWNFALL||(window.CROWNFALL={})).gfxOutlines=()=>({edges:X.edges,matched:X.matched,ms:X.ms,builds:X.builds||0,countries:X.out.size}); }catch(e){}
+  return X;
+})();
 const GFX18={cb:null, home:null, last:null, chg:new Map(), pats:new Map(), adjKey:"", adj:null, gpaths:null, gpKey:""};
 (function(){
   const G=GFX18;
@@ -15690,26 +15767,28 @@ const GFX18={cb:null, home:null, last:null, chg:new Map(), pats:new Map(), adjKe
     const lite25=gfxLite();
     if(!lite25) GFX21.texture(c,scale,0.28);
     const tx26=!!G.texMode;   // v2.6: globe texture bake skips the hairline/blur-scale extras (invisible at globe size)
+    const O28=GFX28.get(), OL=oid=>O28.out.get(oid)||NP.get(oid);   // v2.8: real outlines (no lines between a country's own provinces)
+    if(O28.inner){ c.lineWidth=(tx26?0.9:0.75)/scale; c.strokeStyle="rgba(10,14,22,"+(tx26?0.16:0.2)+")"; c.stroke(O28.inner); }   // v2.8: faint lines between provinces / regions of one country
     if(forCache&&!tx26){ // faint dotted province lines inside your own country
-      const me=state.player; if(me>=0){ c.save(); c.setLineDash([2.2/scale,3/scale]); c.lineWidth=1/scale; c.strokeStyle="rgba(255,255,255,0.42)";
-        for(const p of provinces) if(p.owner===me&&p.path) c.stroke(p.path); c.restore(); } }
+      const me=state.player, IB=O28.innerBy.get(me); if(me>=0&&IB){ c.save(); c.setLineDash([2.2/scale,3/scale]); c.lineWidth=1/scale; c.strokeStyle="rgba(255,255,255,0.42)";
+        c.stroke(IB); c.restore(); } }
     if(forCache&&!lite25&&!tx26){ c.lineWidth=16/scale; c.strokeStyle="rgba(0,0,0,0.16)";
-      for(const [oid,path] of NP){ const n=nations[oid]; if(n&&n.alive) G.edge(c,path,path); } }
+      for(const [oid,path] of NP){ const n=nations[oid]; if(n&&n.alive) G.edge(c,path,OL(oid)); } }
     // country outline: dark casing, then each country's own colour just inside its border
     c.lineWidth=Math.max(1.6,2.2*Math.min(1,scale*2))/scale; c.strokeStyle="rgba(6,8,14,0.85)";
-    for(const [oid,path] of NP){ const n=nations[oid]; if(n&&n.alive) c.stroke(path); }
+    for(const [oid,path] of NP){ const n=nations[oid]; if(n&&n.alive) c.stroke(OL(oid)); }
     if(forCache){
       c.lineWidth=3.6/scale;
       for(const [oid,path] of NP){ const n=nations[oid]; if(!n||!n.alive) continue;
-        c.strokeStyle=light(displayColor(n),0.35); G.edge(c,path,path); }
+        c.strokeStyle=light(displayColor(n),0.35); G.edge(c,path,OL(oid)); }
       // v2.2 bevel: light catches the north-west inner edge, shade on the south-east
       const o=1.3/scale; c.lineWidth=2.4/scale;
       if(!lite25&&!tx26) for(const [oid,path] of NP){ const n=nations[oid]; if(!n||!n.alive) continue;
         c.save(); c.clip(path,"evenodd");
-        c.translate(o,o); c.strokeStyle="rgba(255,255,255,0.30)"; c.stroke(path);
-        c.translate(-2*o,-2*o); c.strokeStyle="rgba(0,0,0,0.34)"; c.stroke(path); c.restore(); }
+        c.translate(o,o); c.strokeStyle="rgba(255,255,255,0.30)"; c.stroke(OL(oid));
+        c.translate(-2*o,-2*o); c.strokeStyle="rgba(0,0,0,0.34)"; c.stroke(OL(oid)); c.restore(); }
       c.lineWidth=1.1/scale; c.strokeStyle="rgba(6,8,14,0.9)";
-      for(const [oid,path] of NP){ const n=nations[oid]; if(n&&n.alive) c.stroke(path); }
+      for(const [oid,path] of NP){ const n=nations[oid]; if(n&&n.alive) c.stroke(OL(oid)); }
     }
     // borders between any two countries at war
     const me=state.player;
@@ -15720,12 +15799,13 @@ const GFX18={cb:null, home:null, last:null, chg:new Map(), pats:new Map(), adjKe
       G.edge(c,A,B); G.edge(c,B,A);
     }
   }
-  const _pl=paintLand;
+  const _pl=paintLand; const noStroke=function(){};
   paintLand=function(c,scale,forCache){
     if(G.cb){ const f=G.cb; G.cb=null; return f(); }   // globe painting borrows paintLand's colour context (war map)
     const sel=state.selected; state.selected=-1;      // selected country is outlined later, not brightened
     GFX21.tint=true;
-    try{ _pl.apply(this,arguments); } finally{ state.selected=sel; }
+    c.stroke=noStroke;   // v2.8: game.js strokes every province edge; outlines + faint inner lines come from ownershipLayer
+    try{ _pl.apply(this,arguments); } finally{ state.selected=sel; delete c.stroke; }
     try{ ownershipLayer(c,scale,!!forCache); }catch(e){ if(!G.warned){G.warned=1;console.warn("ownership layer",e);} }
     finally{ GFX21.tint=false; }
   };
@@ -15755,7 +15835,7 @@ const GFX18={cb:null, home:null, last:null, chg:new Map(), pats:new Map(), adjKe
     // selected foreign country: bright animated outline, no fill
     const s=state.selected;
     if(NP&&s>=0&&s!==me&&NP.get(s)&&nations[s]&&nations[s].alive){
-      const path=NP.get(s);
+      const path=GFX28.outline(s)||NP.get(s);
       c.save(); c.lineWidth=4/scale; c.strokeStyle="rgba(0,0,0,0.6)"; c.stroke(path);
       c.lineWidth=2.4/scale; c.strokeStyle="#ffffff"; c.setLineDash([9/scale,6/scale]); c.lineDashOffset=-(tnow/40)/scale; c.stroke(path);
       c.strokeStyle="rgba(120,220,255,0.95)"; c.lineDashOffset=-(tnow/40)/scale+9/scale; c.setLineDash([6/scale,9/scale]); c.stroke(path);
@@ -15870,7 +15950,7 @@ const GFX18={cb:null, home:null, last:null, chg:new Map(), pats:new Map(), adjKe
     drawMinimap();
   }
   // ---- labels: computed once per camera/map change, then just painted ----
-  const LC={key:"",list:[]};
+  const LC={key:"",list:[]}; let isRegionMap=null;
   function landBox(p){ let bw=p.bb.x1-p.bb.x0, bh=p.bb.y1-p.bb.y0; if(bw>WW*0.4) bw=Math.min(140,Math.max(40,bh*1.4)); return Math.max(20,bw*bh); }
   function layout(w,h,scale,ox,oy){
     const me=state.player, groups=new Map();
@@ -15926,7 +16006,9 @@ const GFX18={cb:null, home:null, last:null, chg:new Map(), pats:new Map(), adjKe
       continue;
     }
     // province names when zoomed in: only where they fit and don't collide
-    if(scale>0.55){
+    // v2.8: with the region map (provinces carry "par"), region names only from scale 1.3 up
+    if(isRegionMap===null){ try{ isRegionMap=!!(RAW&&RAW.provinces&&RAW.provinces.some(q=>q&&q.par!=null)); }catch(e){ isRegionMap=false; } }
+    if(scale>(isRegionMap?1.3:0.55)){
       const fs=clamp(10*scale,9,13); ctx.font=`600 ${fs}px "Segoe UI",sans-serif`;
       for(const p of provinces){
         const sw=(p.bb.x1-p.bb.x0)*scale, sh=(p.bb.y1-p.bb.y0)*scale;
@@ -16176,7 +16258,7 @@ const GFX25=(function(){
   const P={
     land(c,L){ setT(c,L); paintLand(c,L.scale,true); },
     glow(c,L){ if(state.player<0) return; if(state.mapDirty||!state.nationPaths) rebuildNationPaths();
-      const path=state.nationPaths&&state.nationPaths.get(state.player); if(!path) return; setT(c,L); const s=L.scale;
+      const path=GFX28.outline(state.player); if(!path) return; setT(c,L); const s=L.scale;   // v2.8: outline only, no gold lines between your own regions
       c.save(); c.shadowColor="rgba(236,201,112,0.9)"; c.shadowBlur=Math.max(6,10*Math.sqrt(s)*k0(L));
       c.lineWidth=3.2/s; c.strokeStyle="rgba(236,201,112,1)"; c.stroke(path); c.restore();
       c.lineWidth=1.4/s; c.strokeStyle="rgba(255,236,170,0.65)"; c.stroke(path); },
@@ -16184,8 +16266,9 @@ const GFX25=(function(){
       c.save(); c.globalCompositeOperation="destination-over"; GFX21.coast(c,L.scale); c.restore(); },
     over(c,L){ setT(c,L); paintLand(c,L.scale,true); c.save(); c.globalCompositeOperation="destination-over"; GFX21.coast(c,L.scale); c.restore(); }
   };
-  function paintFull(kind,L){ const c=L.cv.getContext("2d"); c.setTransform(1,0,0,1,0,0); c.clearRect(0,0,L.cv.width,L.cv.height); c.save(); try{ P[kind](c,L); } finally{ c.restore(); } }
-  function paintRects(kind,L,rects){ if(!rects.length) return; const c=L.cv.getContext("2d"); c.save(); c.setTransform(1,0,0,1,0,0); c.beginPath();
+  let pv=0;   // v2.8: bumped on every change to a cached layer (the static picture below depends on it)
+  function paintFull(kind,L){ pv++; const c=L.cv.getContext("2d"); c.setTransform(1,0,0,1,0,0); c.clearRect(0,0,L.cv.width,L.cv.height); c.save(); try{ P[kind](c,L); } finally{ c.restore(); } }
+  function paintRects(kind,L,rects){ if(!rects.length) return; pv++; const c=L.cv.getContext("2d"); c.save(); c.setTransform(1,0,0,1,0,0); c.beginPath();
     for(const r of rects){ c.clearRect(r[0],r[1],r[2],r[3]); c.rect(r[0],r[1],r[2],r[3]); } c.clip();
     try{ P[kind](c,L); } finally{ c.restore(); } }
   const stamp=(L,ck)=>{ L.ck=ck; L.snap=snapshot(ck); };
@@ -16236,7 +16319,7 @@ const GFX25=(function(){
     const B=s.back;
     if(s.content&&B.L.ck!==ck){ stamp(B.L,ck); B.i=0; }
     paintRects(kind,B.L,[B.rows[B.i]]); B.i++; budget--; X.stat.bands=(X.stat.bands||0)+1;
-    if(B.i>=B.rows.length){ s.spare=s.front; s.front=B.L; s.back=null; X.stat[kind==="sea"?"sea":"land"]++; }
+    if(B.i>=B.rows.length){ s.spare=s.front; s.front=B.L; s.back=null; pv++; X.stat[kind==="sea"?"sea":"land"]++; }
   }
   function xf(L){ const {scale,ox,oy,dpr}=view; const k=dpr*scale/(k0(L)*L.scale);
     return {k,tx:dpr*(ox-(L.ox+L.m)*scale/L.scale),ty:dpr*(oy-(L.oy+L.m)*scale/L.scale)}; }
@@ -16257,14 +16340,14 @@ const GFX25=(function(){
     else sync("over",over,ck);
     X.stat.over++; X.stat.overMs=performance.now()-t0;
   }
+  const ST={cv:null,key:""}; X.staticLayer=ST;
   if(typeof drawMapBase==="function"&&typeof paintLand==="function"){
     drawMapBase=function(){
       const {cssW:w,cssH:h,scale,ox,oy,dpr}=view;
       if(!w||scale==null||ox==null||oy==null) return;
       const now=performance.now();
       ctx.setTransform(dpr,0,0,dpr,0,0);
-      GFX21.ocean(ctx,w,h,dpr);
-      if(X.forceAll){ X.forceAll=false; for(const k in S){ S[k].front=S[k].back=S[k].spare=null; } over=null; }
+      if(X.forceAll){ X.forceAll=false; for(const k in S){ S[k].front=S[k].back=S[k].spare=null; } over=null; pv++; }
       const ck=lv+"|"+(state.mapVer||0);
       const ckey=scale+"|"+ox+"|"+oy+"|"+w+"|"+h+"|"+dpr; if(ckey!==camKey){ camKey=ckey; camT=now; }
       const atTarget=Math.abs((view.ts==null?scale:view.ts)-scale)<1e-3&&Math.abs((view.tox==null?ox:view.tox)-ox)<0.5&&Math.abs((view.toy==null?oy:view.toy)-oy)<0.5;
@@ -16276,9 +16359,21 @@ const GFX25=(function(){
       X.settled=settled&&!S.land.back&&!S.glow.back&&!S.sea.back;
       const quiet=settled&&now-lastInput>900;
       if(quiet&&(!over||over.ck!==ck)) overview(ck);
-      if(over&&!(cov(S.land.front)&&cov(S.sea.front))){ blit(over); X.stat.overUsed=(X.stat.overUsed||0)+1; }
-      blit(S.sea.front);
-      blit(S.land.front);
+      /* v2.8: static flat-map layer. Once the camera has settled, ocean + sea + land are flattened into
+         one canvas, so an idle or animating frame copies one picture instead of three or four. Rebuilt
+         only when the camera, size, quality or any cached layer changes; moving frames use the layers. */
+      const useOver=!!over&&!(cov(S.land.front)&&cov(S.sea.front));
+      const skey=X.settled?ckey+"|"+pv+"|"+lite()+"|"+useOver+"|"+canvas.width+"x"+canvas.height:"";
+      if(skey&&ST.key===skey){ ctx.save(); ctx.setTransform(1,0,0,1,0,0); ctx.drawImage(ST.cv,0,0); ctx.restore(); X.stat.staticHit=(X.stat.staticHit||0)+1; }
+      else {
+        GFX21.ocean(ctx,w,h,dpr);
+        if(useOver){ blit(over); X.stat.overUsed=(X.stat.overUsed||0)+1; }
+        blit(S.sea.front);
+        blit(S.land.front);
+        if(skey){ if(!ST.cv||ST.cv.width!==canvas.width||ST.cv.height!==canvas.height){ ST.cv=document.createElement("canvas"); ST.cv.width=canvas.width; ST.cv.height=canvas.height; }
+          const sc=ST.cv.getContext("2d"); sc.setTransform(1,0,0,1,0,0); sc.globalCompositeOperation="copy"; sc.drawImage(canvas,0,0); sc.globalCompositeOperation="source-over";
+          ST.key=skey; X.stat.staticBuild=(X.stat.staticBuild||0)+1; }
+        else if(ST.key) ST.key=""; }
       ctx.setTransform(dpr*scale,0,0,dpr*scale,dpr*ox,dpr*oy);
       for(const p of provinces){ if(p.flash>0){ ctx.fillStyle=`rgba(255,245,210,${Math.min(0.55,p.flash*0.55)})`; ctx.fill(p.path,"evenodd"); } }
       if(state.hover>=0&&provinces[state.hover]){ ctx.fillStyle="rgba(255,255,255,0.08)"; ctx.fill(provinces[state.hover].path,"evenodd"); }
@@ -16411,6 +16506,66 @@ const GFX25=(function(){
     glow.addColorStop(0,"rgba(110,190,255,0)"); glow.addColorStop(0.55,"rgba(80,170,255,0.08)");
     glow.addColorStop(0.85,"rgba(120,200,255,0.28)"); glow.addColorStop(1,"rgba(10,20,40,0)");
     c.fillStyle=glow; c.beginPath(); c.arc(cx,cy,R*1.16,0,Math.PI*2); c.fill(); }
+  /* v2.8: the sphere on the graphics card. The same projection and lighting as table()/sample(), done
+     per pixel in a WebGL fragment shader from the baked world texture, so turning the globe costs the
+     CPU almost nothing and the disc is always full resolution. Used only on a real GPU: on software
+     renderers (SwiftShader, llvmpipe, Microsoft Basic Render) the CPU path below is faster, so it stays.
+     localStorage "crownfall-glglobe" = "off" forces the CPU path, "force" uses WebGL anyway (testing). */
+  const GLG=(function(){
+    const G={ok:null,why:"",cv:null,gl:null,prog:null,tex:null,texCv:null,texVer:-1,uploads:0,frames:0,lost:false};
+    const pref=()=>{ try{ return localStorage.getItem("crownfall-glglobe")||""; }catch(e){ return ""; } };
+    function sh(gl,type,src){ const s=gl.createShader(type); gl.shaderSource(s,src); gl.compileShader(s); if(!gl.getShaderParameter(s,gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s)); return s; }
+    const VS="attribute vec2 a;varying vec2 q;void main(){q=a;gl_Position=vec4(a,0.,1.);}";
+    const FS=["precision highp float;varying vec2 q;uniform sampler2D T;uniform vec2 box;uniform vec2 c0;uniform float R;uniform float sb;uniform float cb;",
+      "uniform float lon0;uniform vec3 sun;uniform vec2 tv;",   // tv = (texture V of the south edge of the map, unused band = deep sea)
+      "void main(){vec2 px=vec2((q.x*.5+.5)*box.x,(.5-q.y*.5)*box.y);float X=(px.x-c0.x)/R;float Y=-(px.y-c0.y)/R;float d=X*X+Y*Y;",
+      "if(d>=1.){gl_FragColor=vec4(0.);return;}float Z=sqrt(1.-d);float b=asin(clamp(Y*cb+Z*sb,-1.,1.));float dl=atan(X,Z*cb-Y*sb);",
+      "float u=fract((lon0+dl*57.29577951)/360.+.5);float v=(90.-b*57.29577951)/180.*tv.x;vec3 col;",
+      "if(v>=tv.y){col=vec3(16.,58.,88.)/255.;}else{col=texture2D(T,vec2(u,v)).rgb;}",
+      "float lit=clamp(.42+.72*max(0.,X*sun.x+Y*sun.y+Z*sun.z),.26,1.15);gl_FragColor=vec4(min(col*lit,vec3(1.)),1.);}"].join("");
+    function init(){
+      G.ok=false; const p=pref(); if(p==="off"){ G.why="off (setting)"; return; }
+      try{
+        const cv=document.createElement("canvas"); cv.width=cv.height=16;
+        const gl=cv.getContext("webgl",{alpha:true,premultipliedAlpha:true,antialias:false,depth:false,stencil:false,preserveDrawingBuffer:true,powerPreference:"high-performance"});
+        if(!gl){ G.why="no webgl"; return; }
+        let rend=""; try{ const e=gl.getExtension("WEBGL_debug_renderer_info"); rend=String(e?gl.getParameter(e.UNMASKED_RENDERER_WEBGL):gl.getParameter(gl.RENDERER)); }catch(e){}
+        G.renderer=rend;
+        if(p!=="force"&&/swiftshader|llvmpipe|softpipe|software|basic render|mesa offscreen/i.test(rend)){ G.why="software renderer: "+rend; return; }
+        const pr=gl.createProgram(); gl.attachShader(pr,sh(gl,gl.VERTEX_SHADER,VS)); gl.attachShader(pr,sh(gl,gl.FRAGMENT_SHADER,FS)); gl.linkProgram(pr);
+        if(!gl.getProgramParameter(pr,gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(pr));
+        gl.useProgram(pr);
+        const b=gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER,b); gl.bufferData(gl.ARRAY_BUFFER,new Float32Array([-1,-1,1,-1,-1,1,1,1]),gl.STATIC_DRAW);
+        const la=gl.getAttribLocation(pr,"a"); gl.enableVertexAttribArray(la); gl.vertexAttribPointer(la,2,gl.FLOAT,false,0,0);
+        G.u={}; for(const n of ["T","box","c0","R","sb","cb","lon0","sun","tv"]) G.u[n]=gl.getUniformLocation(pr,n);
+        G.tex=gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D,G.tex);
+        gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.LINEAR); gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,gl.LINEAR);
+        gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_S,gl.REPEAT); gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE);
+        cv.addEventListener("webglcontextlost",e=>{ e.preventDefault(); G.lost=true; G.ok=false; G.why="context lost"; },false);
+        G.cv=cv; G.gl=gl; G.prog=pr; G.ok=true; G.why="webgl"+(p==="force"?" (forced)":"");
+      }catch(e){ G.ok=false; G.why="init failed: "+(e&&e.message||e); }
+    }
+    G.use=()=>{ if(G.ok===null) init(); return !!G.ok&&!G.lost; };
+    // draw the disc (device pixels bw x bh, sphere centre cxk,cyk, radius Rk) and return the canvas
+    G.draw=function(L,bw,bh,cxk,cyk,Rk,lat,lon){
+      const gl=G.gl; if(G.cv.width!==bw||G.cv.height!==bh){ G.cv.width=bw; G.cv.height=bh; }
+      gl.viewport(0,0,bw,bh);
+      if(G.texCv!==L.cv||G.texVer!==L.ver){ gl.bindTexture(gl.TEXTURE_2D,G.tex);
+        const pot=(L.Tw&(L.Tw-1))===0&&(L.Th&(L.Th-1))===0;
+        if(!pot) gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_S,gl.CLAMP_TO_EDGE);
+        gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL,false);
+        gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,gl.RGBA,gl.UNSIGNED_BYTE,L.cv); G.texCv=L.cv; G.texVer=L.ver; G.uploads++; }
+      const u=G.u, b1=lat*Math.PI/180, sun=globe.sun||{x:-0.5,y:0.5,z:0.7};
+      gl.uniform1i(u.T,0); gl.uniform2f(u.box,bw,bh); gl.uniform2f(u.c0,cxk,cyk); gl.uniform1f(u.R,Rk);
+      gl.uniform1f(u.sb,Math.sin(b1)); gl.uniform1f(u.cb,Math.cos(b1)); gl.uniform1f(u.lon0,lon); gl.uniform3f(u.sun,sun.x,sun.y,sun.z);
+      // the texture holds WH world units of latitude in Th rows: v (0..1 of the texture) = (90-lat)/180 * (WH*s/Th)
+      gl.uniform2f(u.tv,(WH*L.scale)/L.Th,1.0);
+      gl.clearColor(0,0,0,0); gl.clear(gl.COLOR_BUFFER_BIT); gl.drawArrays(gl.TRIANGLE_STRIP,0,4); G.frames++;
+      return G.cv; };
+    try{ (window.CROWNFALL||(window.CROWNFALL={})).globeGL=()=>({use:G.ok,why:G.why,renderer:G.renderer||"",uploads:G.uploads,frames:G.frames}); }catch(e){}
+    return G;
+  })();
+  X.glGlobe=GLG;
   // the sphere picture (device pixels at resolution q) drawn onto c (css transform)
   function disc(c,w,h,dpr,q,L){
     const cx=w/2, cy=h/2+4, R=globe.r, k=dpr*q;
@@ -16418,6 +16573,11 @@ const GFX25=(function(){
     const bx=Math.max(0,Math.floor((cx-R)*k)-1), by=Math.max(0,Math.floor((cy-R)*k)-1);
     const bw=Math.max(1,Math.min(W,Math.ceil((cx+R)*k)+1)-bx), bh=Math.max(1,Math.min(H,Math.ceil((cy+R)*k)+1)-by);
     const tq=performance.now();
+    let glDone=false;
+    if(GLG.use()){ try{ const gcv=GLG.draw(L,bw,bh,cx*k-bx,cy*k-by,R*k,globe.lat,globe.lon);
+        c.save(); c.imageSmoothingEnabled=true; c.drawImage(gcv,0,0,bw,bh,bx/k,by/k,bw/k,bh/k); glDone=true; GT.stat.gl=(GT.stat.gl||0)+1; }
+      catch(e){ GLG.ok=false; GLG.why="draw failed: "+(e&&e.message||e); } }
+    if(!glDone){
     const T=table(L,bx,by,bw,bh,cx*k,cy*k,R*k,globe.lat);
     if(!GT.img||GT.img.width!==bw||GT.img.height!==bh) GT.img=new ImageData(bw,bh);
     sample(L,T,GT.img,bw*bh,globe.lon,!GT.moving);
@@ -16426,11 +16586,12 @@ const GFX25=(function(){
     GT.disc.getContext("2d").putImageData(GT.img,0,0);
     c.save(); c.imageSmoothingEnabled=true; c.drawImage(GT.disc,0,0,bw,bh,bx/k,by/k,bw/k,bh/k);
     const per=(performance.now()-tq)/(bw*bh/(k*k));   // ms per css pixel at q=1
-    if(GT.moving) GT.cpp=GT.cpp?GT.cpp*0.6+per*0.4:per;
+    if(GT.moving) GT.cpp=GT.cpp?GT.cpp*0.6+per*0.4:per; }
     // soft limb + a touch of rim light
     c.beginPath(); c.arc(cx,cy,R,0,Math.PI*2); c.lineWidth=1.5; c.strokeStyle="rgba(150,210,255,0.35)"; c.stroke();
-    if(state.player>=0){ const all=new Path2D(); let any=false;
-      for(const p of provinces) if(p.owner===state.player&&p._gVis&&p._gPath){ all.addPath(p._gPath); any=true; }
+    if(state.player>=0){ let all=null, any=false;
+      try{ all=GFX28.globePath(state.player); any=!!all; }catch(e){ all=null; }   // v2.8: the real outline, projected
+      if(!all){ all=new Path2D(); for(const p of provinces) if(p.owner===state.player&&p._gVis&&p._gPath){ all.addPath(p._gPath); any=true; } }
       if(any){ c.beginPath(); c.arc(cx,cy,R,0,Math.PI*2); c.clip(); c.lineJoin="round"; c.strokeStyle="rgba(236,201,112,0.95)";
         if(GT.moving){ c.globalAlpha=0.35; c.lineWidth=6; c.stroke(all); c.globalAlpha=1; c.lineWidth=2.2; c.stroke(all); }
         else { c.shadowColor="rgba(236,201,112,0.55)"; c.shadowBlur=8; c.lineWidth=2.2; c.stroke(all); c.shadowBlur=0; } } }
@@ -16462,7 +16623,7 @@ const GFX25=(function(){
         const area=Math.PI*globe.r*globe.r*Math.min(1,(w*h)/(4*globe.r*globe.r)), cpp=GT.cpp||1e-4;
         GT.bud=Math.max(3,Math.min(12,(GT.bud||6)*(GT.ema>30?0.93:GT.ema<22?1.04:1)));
         GT.q=Math.max(0.4,Math.min(1,Math.sqrt(GT.bud/(cpp*area))));
-        const q=lite()?Math.min(GT.q,0.75):GT.q;
+        const q=GLG.use()?1:(lite()?Math.min(GT.q,0.75):GT.q);   // v2.8: the GPU draws the disc at full resolution
         ctx.setTransform(dpr,0,0,dpr,0,0); sky(ctx,w,h,w/2,h/2+4,globe.r); disc(ctx,w,h,dpr,q,L);
         GT.stillKey=""; GT.stat.move++; GT.stat.q=+q.toFixed(2);
       } else {
@@ -16553,6 +16714,55 @@ const GFX25=(function(){
   X._dbg={paintFull,paintRects,S,shift};
   try{ (window.CROWNFALL||(window.CROWNFALL={})).gfxPerf=()=>Object.assign({dpr:view.dpr,why:X.why,lite:lite()},X.stat); }catch(e){}
   return X;
+})();
+
+/* ===== gfx v2.8 (graphics): fewer per-frame costs with many units / regions =====
+   1) unitById was a linear search over every unit, and the firefight / hit / figure code calls it per
+      shot and per unit every frame (O(units x shots)); it now uses an id -> index map that rebuilds
+      itself when the unit list changes (same results, checked on every lookup).
+   2) buildGlobePaths re-projected every province ring with 5 trig calls per point on every frame the
+      globe turned (1,026 regions: the biggest CPU cost of a globe drag besides the disc). The sines and
+      cosines of each point are now computed once, so a frame is multiplies only; same paths. */
+(function(){
+  if(typeof unitById==="function"){
+    let arr=null, len=-1, idx=new Map();
+    const rebuild=a=>{ idx=new Map(); for(let i=0;i<a.length;i++){ const u=a[i]; if(u) idx.set(u.id,i); } arr=a; len=a.length; };
+    unitById=function(id){
+      const a=state.units||[]; if(a!==arr||a.length!==len) rebuild(a);
+      let i=idx.get(id); let u=i!=null?a[i]:undefined; if(u&&u.id===id) return u;
+      rebuild(a); i=idx.get(id); u=i!=null?a[i]:undefined; return u&&u.id===id?u:undefined; };
+    try{ if(window.CROWNFALL) window.CROWNFALL.unitById=unitById; }catch(e){}
+  }
+  if(typeof buildGlobePaths==="function"&&typeof prepareGlobe==="function"&&typeof globeProject==="function"&&typeof globe!=="undefined"){
+    const pre=ring=>{ const n=ring.length, f=new Float64Array(n*4);
+      for(let i=0;i<n;i++){ const pt=ring[i]; f[i*4]=Math.sin(pt.lon); f[i*4+1]=Math.cos(pt.lon); f[i*4+2]=Math.sin(pt.lat); f[i*4+3]=Math.cos(pt.lat); } return f; };
+    function proj(f,path,K){
+      let started=false, visible=0; const {sl0,cl0,sb1,cb1,r,cx,cy}=K;
+      for(let o=0;o<f.length;o+=4){ const sL=f[o], cL=f[o+1], sb=f[o+2], cb=f[o+3];
+        const sd=sL*cl0-cL*sl0, cd=cL*cl0+sL*sl0;   // sin / cos of (lon - lon0)
+        const z=sb1*sb+cb1*cb*cd; if(z<-0.02) continue;
+        visible++; const sx=cx+r*cb*sd, sy=cy-r*(cb1*sb-sb1*cb*cd);
+        if(!started){ path.moveTo(sx,sy); started=true; } else path.lineTo(sx,sy); }
+      if(started) path.closePath(); return visible>2; }
+    const _bgp=buildGlobePaths;
+    buildGlobePaths=function(){
+      try{
+        prepareGlobe();
+        const {lon:l0,lat:b0,r}=globe, {cssW:w,cssH:h}=view, l0r=l0*Math.PI/180, b1=b0*Math.PI/180;
+        const K={sl0:Math.sin(l0r),cl0:Math.cos(l0r),sb1:Math.sin(b1),cb1:Math.cos(b1),r,cx:w/2,cy:h/2+4};
+        for(const p of provinces){
+          const c=globeProject(p.cx,p.cy);
+          if(!c.vis&&c.z<0){ p._gPath=null; p._gVis=false; p._gLit=0; continue; }
+          if(!p._llf||p._llfSrc!==p._ll){ p._llf={rings:(p._ll.rings||[]).map(pre),holes:(p._ll.holes||[]).map(pre)}; p._llfSrc=p._ll; }
+          const path=new Path2D(); let ok=false;
+          for(const f of p._llf.rings) if(proj(f,path,K)) ok=true;
+          for(const f of p._llf.holes) proj(f,path,K);
+          p._gPath=ok?path:null; p._gVis=ok; p._gLit=globeLight(c); p._gScr=c;
+        }
+        globe.dirty=false;
+      }catch(e){ if(!buildGlobePaths._w){ buildGlobePaths._w=1; console.warn("globe paths",e); } return _bgp.apply(this,arguments); }
+    };
+  }
 })();
 
 /* ===== turn_ops (logic): turn-based mode (default). End Turn plays N months, then pauses ===== */
