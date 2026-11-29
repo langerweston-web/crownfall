@@ -1,4 +1,5 @@
 const { app, BrowserWindow, shell } = require("electron");
+app.commandLine.appendSwitch("force_high_performance_gpu");
 const path = require("path");
 
 // A regular desktop window that loads the packaged game from app resources.
