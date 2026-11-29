@@ -2,7 +2,7 @@
 import { spawn } from 'node:child_process';
 const file = process.argv[2], port = +(process.argv[3] || 9361);
 const chrome = spawn('google-chrome', ['--headless=new', `--remote-debugging-port=${port}`, '--no-sandbox',
-  '--disable-gpu', '--window-size=1600,900', `--user-data-dir=/tmp/cf_rg_prof_${port}`, 'about:blank'], { stdio: 'ignore' });
+  '--disable-gpu', '--window-size=1600,900', `--user-data-dir=/workspace/crownfall-src/regions/sandbox/chrome_prof_${port}`, 'about:blank'], { stdio: 'ignore' });
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 let tabs; for (let i = 0; i < 50; i++) { try { tabs = await (await fetch(`http://127.0.0.1:${port}/json`)).json(); break; } catch { await sleep(200); } }
 const ws = new WebSocket(tabs.find(t => t.type === 'page').webSocketDebuggerUrl);

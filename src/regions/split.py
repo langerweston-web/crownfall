@@ -247,6 +247,30 @@ for k in range(nR):
         j = min(sib, key=lambda j: gdist(k, j)); sea[k].add(j); sea[j].add(k); fix_iso += 1
 if fix_iso: issues.append(f'{fix_iso} isolated region cells linked by sea to nearest sibling')
 
+# ---------- 5b. shared borders (v2: graphics' exact-edge outlines need identical vertices) ----------
+# Regions are cut from Natural Earth provinces whose borders don't line up exactly, and the old per-region
+# simplify moved each side of a shared border independently. Clean the whole map as one polygon coverage
+# (no overlaps, gaps narrower than GAP filled, vertices within SNAP merged, shared edges identical), then
+# simplify it as a coverage so both sides of every border keep the same points. Only the drawn rings change;
+# ids, names, nids, links, pop and capitals are computed from the original pieces as before.
+GAP = float(os.environ.get('CF_GAP', 6.0)); SNAP = float(os.environ.get('CF_SNAP', 1.5))
+cov_idx = [k for k in range(nR) if R[k]['geom'] is not None]
+cov_in = [R[k]['geom'] for k in cov_idx]
+cov_c = shapely.coverage_clean(cov_in, gap_width=GAP, snapping_distance=SNAP, merge_strategy='min_area')  # overlaps go to the smaller piece (Lesotho, Vatican stay)
+cov_s = shapely.coverage_simplify(cov_c, 0.4, simplify_boundary=True)
+DRAW = [None] * nR
+ok_shape = lambda g, g0: g is not None and not g.is_empty and g.area >= 0.25 * g0.area
+unsimp, lost = [], []
+for k, g0, gc, gs in zip(cov_idx, cov_in, cov_c, cov_s):
+    gc = polyonly(gc) if gc is not None and not gc.is_empty else None
+    gs = polyonly(gs) if gs is not None and not gs.is_empty else None
+    if ok_shape(gs, g0): DRAW[k] = gs
+    elif ok_shape(gc, g0): DRAW[k] = gc; unsimp.append(R[k]['name'])   # tiny: cleaned but not simplified
+    else: lost.append(R[k]['name'])                                     # keep its own outline
+if unsimp: issues.append(f'{len(unsimp)} tiny regions kept unsimplified (cleaned) borders: {", ".join(unsimp)}')
+if lost: issues.append(f'{len(lost)} regions vanished in the coverage clean; kept their own outline: {", ".join(lost)}')
+print(f'coverage: {len(cov_idx)} regions cleaned (gap {GAP}, snap {SNAP}), valid={bool(shapely.coverage_is_valid(cov_s))}')
+
 # ---------- 6. output ----------
 def flat_ring(coords):
     pts = []
@@ -267,8 +291,10 @@ for k, r in enumerate(R):
         e = dict(p); e.update(id=k, par=r['par'], parName=r['parName'], name=r['name'], n=sorted(nbr[k]),
                               s=(sorted(sea[k]) if sea[k] or p['s'] is not None else None), co=1 if p['co'] else 0)
         out.append(e); continue
-    sg = g.simplify(0.4, preserve_topology=True)
-    sg = polyonly(sg) or g
+    if DRAW[k] is not None: sg = DRAW[k]
+    else:
+        sg = g.simplify(0.4, preserve_topology=True)
+        sg = polyonly(sg) or g
     rings, holes = [], []
     for part in parts(sg):
         fr = flat_ring(part.exterior.coords)
@@ -281,8 +307,9 @@ for k, r in enumerate(R):
         for part in parts(g):
             fr = flat_ring(part.exterior.coords)
             if fr: rings.append(fr)
-    x0, y0, x1, y1 = g.bounds
+    x0, y0, x1, y1 = sg.bounds
     rp = g.representative_point()
+    if not sg.buffer(0.5).contains(Point(round(rp.x), round(rp.y))): rp = sg.representative_point()
     share = g.area / G[r['par']].area if G[r['par']].area > 0 else 1.0
     out.append(dict(id=k, name=r['name'], nid=p['nid'], r=rings, h=holes or None,
                     bb=[int(math.floor(x0)), int(math.floor(y0)), int(math.ceil(x1)), int(math.ceil(y1))],
