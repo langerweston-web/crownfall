@@ -259,7 +259,7 @@
 
 /* ===== gfx v2.7 (graphics): FPS readout + automatic lighter map on slow PCs =====
    A small counter under the top-right buttons: frames per second (last 1 s) and the worst frame of
-   the last 5 s. F toggles it (when F isn't building a fort, i.e. no province selected); on by default.
+   the last 5 s. The ` key (left of 1) toggles it (v2.8; it was F, which also builds forts); on by default.
    If the game runs under 30 fps for 5 s in a row on High, the map's expensive layers are dropped
    (the same set Low drops: hillshade/texture/bevels/waves, DPR 1) and a note says so; click the note
    to undo. The Performance setting itself (compat_ops) is not changed. */
@@ -281,9 +281,8 @@ function gfxLite(){ try{ return (typeof perfIsLite==="function"&&perfIsLite())||
   const relite=()=>{ try{ if(typeof GFX25!=="undefined"&&GFX25.relite) GFX25.relite(); }catch(e){} };
   note.addEventListener("click",()=>{ CFX.autoLite=false; CFX.autoOff=true; note.style.display="none"; relite(); });
   window.addEventListener("keydown",e=>{
-    if(e.key!=="f"&&e.key!=="F") return; if(e.ctrlKey||e.metaKey||e.altKey) return;
+    if(e.code!=="Backquote"&&e.key!=="`") return; if(e.ctrlKey||e.metaKey||e.altKey||e.repeat) return;   // v2.8: the ` key (F builds forts)
     const t=e.target; if(t&&(t.tagName==="INPUT"||t.tagName==="TEXTAREA"||t.isContentEditable)) return;
-    try{ if(state.phase==="play"&&state.player>=0&&state.selectedProv>=0) return; }catch(e2){}   // F = build fort there (game)
     CFX.show=!CFX.show; try{ localStorage.setItem("crownfall-fps",CFX.show?"1":"0"); }catch(e3){}
     el.style.display=CFX.show?"block":"none"; });
   const T=[]; let last=0, lastUi=0, lowSince=0, born=performance.now();
@@ -309,5 +308,31 @@ function gfxLite(){ try{ return (typeof perfIsLite==="function"&&perfIsLite())||
   }
   requestAnimationFrame(tick);
   try{ (window.CROWNFALL||(window.CROWNFALL={})).fps=()=>({fps:CFX.fps,worst:CFX.worst,autoLite:CFX.autoLite,show:CFX.show}); }catch(e){}
+})();
+
+/* ===== gfx v2.8 (graphics): hover card names the old province of a region =====
+   On logic's region map every region carries parName (the province it was split from). When it is set
+   and differs from both the region's and the country's name, the card gets a small grey line under the
+   title, e.g. "Texas" under "North Texas". No-op on the 276-province map (no parName). The card is
+   re-rendered every 400 ms by the live refresh, so the line is re-added whenever the card changes. */
+(function(){
+  if(typeof showTooltip!=="function"||typeof tipEl==="undefined"||!tipEl) return;
+  let has=null;
+  const parOf=pid=>{ try{ const p=provinces[pid]; if(!p) return ""; if(p.parName) return String(p.parName);
+      const r=(typeof RAW!=="undefined"&&RAW.provinces)?RAW.provinces[pid]:null; return r&&r.parName?String(r.parName):""; }catch(e){ return ""; } };
+  const esc=t=>t.replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+  function addPar(pid){
+    try{ if(has===null) has=!!(typeof RAW!=="undefined"&&RAW.provinces&&RAW.provinces.some(q=>q&&q.parName));
+      if(!has||pid==null||pid<0||tipEl.style.display==="none"||tipEl.querySelector(".cfPar")) return;
+      const par=parOf(pid); if(!par) return;
+      const p=provinces[pid], n=p&&nations[p.owner]; if(!p||par===p.name||(n&&par===n.name)) return;
+      const b=tipEl.querySelector("b"); if(!b) return;
+      const d=document.createElement("div"); d.className="cfPar"; d.style.cssText="color:#9aa3b2;font-size:11px;font-weight:500;margin:1px 0 0";
+      d.innerHTML=esc(par); b.insertAdjacentElement("afterend",d);
+    }catch(e){} }
+  let cur=-1;
+  const _show=showTooltip;
+  showTooltip=function(sx,sy,pid){ cur=pid; const r=_show.apply(this,arguments); addPar(pid); return r; };
+  try{ new MutationObserver(()=>{ if(has===false) return; const pid=state.hover>=0?state.hover:cur; addPar(pid); }).observe(tipEl,{childList:true}); }catch(e){}
 })();
 

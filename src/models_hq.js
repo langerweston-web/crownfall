@@ -1264,7 +1264,7 @@ function collectBaseFigures(now){
   const showAll=typeof combatShowUnits==="function"?combatShowUnits():true;
   const colOf=nat=>(typeof displayColor==="function"?displayColor(nat):nat&&nat.color)||"#888";
   const t=(now||performance.now())/1000;
-  state._baseHits=state._baseHits||[];
+  state._baseHits=[];   // v2.8: rebuilt every frame (it used to grow by one box per visible base per frame, forever)
   for(const b of state.bases){
     if(typeof ensureBaseMods==="function") ensureBaseMods(b);
     const p=provinces[b.pid]; if(!p)continue;
