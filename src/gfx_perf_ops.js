@@ -477,6 +477,7 @@ var GFX28=(function(){
   try{ (window.CROWNFALL||(window.CROWNFALL={})).gfxOutlines=()=>({edges:X.edges,matched:X.matched,ms:X.ms,builds:X.builds||0,countries:X.out.size}); }catch(e){}
   return X;
 })();
+var X29={culled:0,miniHit:0,miniBuild:0}; const MW29=new Map();
 const GFX18={cb:null, home:null, last:null, chg:new Map(), pats:new Map(), adjKey:"", adj:null, gpaths:null, gpKey:""};
 (function(){
   const G=GFX18;
@@ -514,14 +515,31 @@ const GFX18={cb:null, home:null, last:null, chg:new Map(), pats:new Map(), adjKe
   const light=(hex,k)=>{ const c=hexRgb(hex); return rgb(c.r+(255-c.r)*k, c.g+(255-c.g)*k, c.b+(255-c.b)*k); };
   // stroke only the stretch of `path` that lies on top of `clipPath` (shared border trick)
   G.edge=function(c,clipPath,path){ c.save(); c.clip(clipPath,"evenodd"); c.stroke(path); c.restore(); };
+  /* v2.9 (graphics): when the flat map is panned past its cached margin only thin strips of the land
+     layer are repainted, but every province and every country was still filled/stroked (clipped away).
+     With 1,027 regions that was ~20 ms per strip. G.cull (set by the strip repaint) holds the strips in
+     map units plus each country's box, so the painters below skip whatever lies outside them. */
+  G.cull=null;
+  G.mkCull=function(rs,pad){
+    const nb=new Map();
+    for(const p of provinces){ const b=p.bb; if(!b) continue; let q=nb.get(p.owner);
+      if(!q){ nb.set(p.owner,[b.x0,b.y0,b.x1,b.y1]); continue; }
+      if(b.x0<q[0])q[0]=b.x0; if(b.y0<q[1])q[1]=b.y0; if(b.x1>q[2])q[2]=b.x1; if(b.y1>q[3])q[3]=b.y1; }
+    const hit=(x0,y0,x1,y1)=>{ for(const r of rs) if(x1>=r[0]-pad&&x0<=r[2]+pad&&y1>=r[1]-pad&&y0<=r[3]+pad) return true; return false; };
+    const C={rs,nb,hit,
+      p:q=>{ const b=q.bb; return !b||hit(b.x0,b.y0,b.x1,b.y1); },
+      n:oid=>{ const b=nb.get(oid); return !b||hit(b[0],b[1],b[2],b[3]); }};
+    return C;
+  };
   function ownershipLayer(c,scale,forCache){
     track();
     if(state.mapDirty||!state.nationPaths) rebuildNationPaths();
     const NP=state.nationPaths; if(!NP) return;
     c.lineJoin="round";
     // occupied provinces: old owner's colour with the occupier's stripes
+    const C=forCache?G.cull:null;
     for(const p of provinces){
-      if(!p.path||!G.occupied(p)) continue;
+      if(!p.path||(C&&!C.p(p))||!G.occupied(p)) continue;
       const H=nations[homeOf(p.id)], O=nations[p.owner];
       c.fillStyle=displayColor(H); c.fill(p.path,"evenodd");
       const pat=G.pattern(c,displayColor(O));
@@ -534,27 +552,28 @@ const GFX18={cb:null, home:null, last:null, chg:new Map(), pats:new Map(), adjKe
     if(!lite25) GFX21.texture(c,scale,0.28);
     const tx26=!!G.texMode;   // v2.6: globe texture bake skips the hairline/blur-scale extras (invisible at globe size)
     const O28=GFX28.get(), OL=oid=>O28.out.get(oid)||NP.get(oid);   // v2.8: real outlines (no lines between a country's own provinces)
-    if(O28.inner){ c.lineWidth=(tx26?0.9:0.75)/scale; c.strokeStyle="rgba(10,14,22,"+(tx26?0.16:0.2)+")"; c.stroke(O28.inner); }   // v2.8: faint lines between provinces / regions of one country
+    if(O28.inner){ c.lineWidth=(tx26?0.9:0.75)/scale; c.strokeStyle="rgba(10,14,22,"+(tx26?0.16:0.2)+")";
+      if(C){ for(const [oid,IB] of O28.innerBy) if(C.n(oid)) c.stroke(IB); } else c.stroke(O28.inner); }   // v2.8: faint lines between provinces / regions of one country
     if(forCache&&!tx26){ // faint dotted province lines inside your own country
       const me=state.player, IB=O28.innerBy.get(me); if(me>=0&&IB){ c.save(); c.setLineDash([2.2/scale,3/scale]); c.lineWidth=1/scale; c.strokeStyle="rgba(255,255,255,0.42)";
         c.stroke(IB); c.restore(); } }
     if(forCache&&!lite25&&!tx26){ c.lineWidth=16/scale; c.strokeStyle="rgba(0,0,0,0.16)";
-      for(const [oid,path] of NP){ const n=nations[oid]; if(n&&n.alive) G.edge(c,path,OL(oid)); } }
+      for(const [oid,path] of NP){ const n=nations[oid]; if(n&&n.alive&&(!C||C.n(oid))) G.edge(c,path,OL(oid)); } }
     // country outline: dark casing, then each country's own colour just inside its border
     c.lineWidth=Math.max(1.6,2.2*Math.min(1,scale*2))/scale; c.strokeStyle="rgba(6,8,14,0.85)";
-    for(const [oid,path] of NP){ const n=nations[oid]; if(n&&n.alive) c.stroke(OL(oid)); }
+    for(const [oid,path] of NP){ const n=nations[oid]; if(n&&n.alive&&(!C||C.n(oid))) c.stroke(OL(oid)); }
     if(forCache){
       c.lineWidth=3.6/scale;
-      for(const [oid,path] of NP){ const n=nations[oid]; if(!n||!n.alive) continue;
+      for(const [oid,path] of NP){ const n=nations[oid]; if(!n||!n.alive||(C&&!C.n(oid))) continue;
         c.strokeStyle=light(displayColor(n),0.35); G.edge(c,path,OL(oid)); }
       // v2.2 bevel: light catches the north-west inner edge, shade on the south-east
       const o=1.3/scale; c.lineWidth=2.4/scale;
-      if(!lite25&&!tx26) for(const [oid,path] of NP){ const n=nations[oid]; if(!n||!n.alive) continue;
+      if(!lite25&&!tx26) for(const [oid,path] of NP){ const n=nations[oid]; if(!n||!n.alive||(C&&!C.n(oid))) continue;
         c.save(); c.clip(path,"evenodd");
         c.translate(o,o); c.strokeStyle="rgba(255,255,255,0.30)"; c.stroke(OL(oid));
         c.translate(-2*o,-2*o); c.strokeStyle="rgba(0,0,0,0.34)"; c.stroke(OL(oid)); c.restore(); }
       c.lineWidth=1.1/scale; c.strokeStyle="rgba(6,8,14,0.9)";
-      for(const [oid,path] of NP){ const n=nations[oid]; if(n&&n.alive) c.stroke(OL(oid)); }
+      for(const [oid,path] of NP){ const n=nations[oid]; if(n&&n.alive&&(!C||C.n(oid))) c.stroke(OL(oid)); }
     }
     // borders between any two countries at war
     const me=state.player;
@@ -562,6 +581,7 @@ const GFX18={cb:null, home:null, last:null, chg:new Map(), pats:new Map(), adjKe
     for(const [a,b] of G.warPairs()){
       if(a===me||b===me) continue;   // the player's own front is drawn live (pulsing)
       const A=NP.get(a), B=NP.get(b); if(!A||!B) continue;
+      if(C&&!C.n(a)&&!C.n(b)) continue;
       G.edge(c,A,B); G.edge(c,B,A);
     }
   }
@@ -571,7 +591,17 @@ const GFX18={cb:null, home:null, last:null, chg:new Map(), pats:new Map(), adjKe
     const sel=state.selected; state.selected=-1;      // selected country is outlined later, not brightened
     GFX21.tint=true;
     c.stroke=noStroke;   // v2.8: game.js strokes every province edge; outlines + faint inner lines come from ownershipLayer
-    try{ _pl.apply(this,arguments); } finally{ state.selected=sel; delete c.stroke; }
+    try{ const C=G.cull;
+      if(C&&forCache&&scale>=0.32&&!state.mapDirty&&state.nationPaths&&!G.cullOff){
+        // same colours as game's paintLand (zoomed, cached picture), only for provinces in the strips
+        for(const p of provinces){ if(!p.path||!C.p(p)) continue; const nat=nations[p.owner]; if(!nat) continue;
+          const col=hexRgb(displayColor(nat)); const latK=0.84+0.18*(1-p.cy/WH);
+          let r=col.r*latK, g=col.g*latK, b=col.b*latK; [r,g,b]=terrainTint(p,r,g,b);
+          if(p.nukeScar){r=lerp(r,40,0.45);g=lerp(g,40,0.45);b=lerp(b,36,0.4);}
+          c.fillStyle=rgb(r,g,b); c.fill(p.path,"evenodd"); }
+        X29.culled++;
+      } else _pl.apply(this,arguments);
+    } finally{ state.selected=sel; delete c.stroke; }
     try{ ownershipLayer(c,scale,!!forCache); }catch(e){ if(!G.warned){G.warned=1;console.warn("ownership layer",e);} }
     finally{ GFX21.tint=false; }
   };
@@ -782,7 +812,8 @@ const GFX18={cb:null, home:null, last:null, chg:new Map(), pats:new Map(), adjKe
         if(p.name===(nations[p.owner]&&nations[p.owner].name)) continue;
         const sx=p.cx*scale+ox, sy=p.cy*scale+oy+10;
         if(sx<0||sy<0||sx>w||sy>h) continue;
-        const tw=ctx.measureText(p.name).width; const r={x:sx-tw/2-2,y:sy-fs/2-2,w:tw+4,h:fs+4};
+        const mk=fs+"|"+p.name; let tw=MW29.get(mk); if(tw===undefined){ tw=ctx.measureText(p.name).width; if(MW29.size>4000) MW29.clear(); MW29.set(mk,tw); }   // v2.9: name widths cached (re-laid out every 150 ms while panning)
+        const r={x:sx-tw/2-2,y:sy-fs/2-2,w:tw+4,h:fs+4};
         if(hit(r)||onPin(r)) continue; placed.push(r);
         out.push({prov:true,name:p.name,sx,sy,fs});
       }
@@ -1036,7 +1067,11 @@ const GFX25=(function(){
   function paintFull(kind,L){ pv++; const c=L.cv.getContext("2d"); c.setTransform(1,0,0,1,0,0); c.clearRect(0,0,L.cv.width,L.cv.height); c.save(); try{ P[kind](c,L); } finally{ c.restore(); } }
   function paintRects(kind,L,rects){ if(!rects.length) return; pv++; const c=L.cv.getContext("2d"); c.save(); c.setTransform(1,0,0,1,0,0); c.beginPath();
     for(const r of rects){ c.clearRect(r[0],r[1],r[2],r[3]); c.rect(r[0],r[1],r[2],r[3]); } c.clip();
-    try{ P[kind](c,L); } finally{ c.restore(); } }
+    const cul=(kind==="land"||kind==="over")&&typeof GFX18!=="undefined";
+    if(cul){ const k=k0(L), s=L.scale, w=[];
+      for(const r of rects){ w.push([(r[0]/k-L.m-L.ox)/s,(r[1]/k-L.m-L.oy)/s,((r[0]+r[2])/k-L.m-L.ox)/s,((r[1]+r[3])/k-L.m-L.oy)/s]); }
+      GFX18.cull=GFX18.mkCull(w,30/s); }
+    try{ P[kind](c,L); } finally{ if(cul) GFX18.cull=null; c.restore(); } }
   const stamp=(L,ck)=>{ L.ck=ck; L.snap=snapshot(ck); };
   // bring a content layer up to date with the map: nothing, a few dirty boxes, or everything
   function sync(kind,L,ck){
@@ -1531,3 +1566,37 @@ const GFX25=(function(){
   }
 })();
 
+/* ===== gfx v2.9 (graphics): minimap from a cached picture =====
+   game.js's drawMinimap repainted the ocean and filled every country's full-detail outline into the
+   minimap on every frame (~3 ms a frame while panning). The countries only change when ownership or
+   colours change, so they are drawn once into a spare canvas; each frame just copies it and draws the
+   white view box. Same picture as before. */
+(function(){
+  if(typeof drawMinimap!=="function") return;
+  const _dm=drawMinimap; let cv=null, key="", np=null;
+  drawMinimap=function(){
+    try{
+      const m=$("mini"); if(!m) return;
+      if(state.phase==="title"){ m.style.display="none"; return; }
+      m.style.display="block";
+      if(state.mapDirty||!state.nationPaths) rebuildNationPaths();
+      const NP=state.nationPaths, W=m.width, H=m.height;
+      let k=W+"x"+H+"|"+state.player+"|"; if(NP) for(const [oid] of NP){ const n=nations[oid]; if(n&&n.alive) k+=oid+":"+displayColor(n)+","; }
+      const s=Math.min(W/WW,H/WH), ox=(W-WW*s)/2, oy=(H-WH*s)/2;
+      if(!cv||k!==key||NP!==np){
+        if(!cv) cv=document.createElement("canvas"); if(cv.width!==W||cv.height!==H){ cv.width=W; cv.height=H; }
+        const b=cv.getContext("2d"); b.setTransform(1,0,0,1,0,0); b.clearRect(0,0,W,H);
+        b.fillStyle="#0a1c2b"; b.fillRect(0,0,W,H); b.setTransform(s,0,0,s,ox,oy);
+        if(NP) for(const [oid,path] of NP){ const n=nations[oid]; if(!n||!n.alive) continue; b.fillStyle=displayColor(n); b.fill(path,"evenodd"); }
+        if(state.player>=0&&NP&&NP.has(state.player)){ b.strokeStyle="#f3d27a"; b.lineWidth=2/s; b.stroke(NP.get(state.player)); }
+        b.setTransform(1,0,0,1,0,0); key=k; np=NP; X29.miniBuild++;
+      } else X29.miniHit++;
+      const c=m.getContext("2d"); c.setTransform(1,0,0,1,0,0); c.clearRect(0,0,W,H); c.drawImage(cv,0,0);
+      const {cssW:w,cssH:h,scale,ox:vx,oy:vy}=view;
+      const x0=-vx/scale, y0=-vy/scale, x1=(w-vx)/scale, y1=(h-vy)/scale;
+      c.setTransform(s,0,0,s,ox,oy); c.strokeStyle="rgba(255,255,255,0.85)"; c.lineWidth=1.5/s; c.strokeRect(x0,y0,x1-x0,y1-y0);
+      c.setTransform(1,0,0,1,0,0);
+    }catch(e){ if(!drawMinimap._w){ drawMinimap._w=1; console.warn("minimap cache",e); } return _dm.apply(this,arguments); }
+  };
+  try{ (window.CROWNFALL||(window.CROWNFALL={})).gfxCull=()=>Object.assign({},X29); }catch(e){}
+})();
